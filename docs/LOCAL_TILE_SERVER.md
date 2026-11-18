@@ -41,6 +41,29 @@ Some CTX source heights contain an internal oblique line and isolated spikes nea
 
 Register the set in `tools/tile-server.ts`, provide its request handler, and add its route and index entry. Keep the body prefix in resource templates so a client can switch bodies without changing its host.
 
+## Broker slot and dataset registry
+
+`tiles:mcp` runs the same body sets beside a registry of local tile folders, and publishes its tools into a running MCP broker slot. Start it from the repository root:
+
+```powershell
+npm run tiles:mcp -- --slot tiles --broker ws://127.0.0.1:3000 --port 8795
+```
+
+These values are the defaults. `--host`, `--registry`, `--moon-root` and `--mars-root` are also accepted. The process connects to `ws://<broker>/provider/<slot>` and opens the socket again two seconds after it closes, so it survives a broker restart. It serves `/moon` and `/mars` only when their roots exist.
+
+Registered datasets are served under `/datasets/<id>/`. A descriptor request returns the file with its relative `tiles` template rewritten to an absolute URL of this server; any other path streams a PNG, JPEG, WebP, JSON or `.bin` file from the dataset folder. Missing tiles answer 404. `GET /datasets` lists the registry.
+
+| Tool                 | Arguments                                                             | Result                                                    |
+| -------------------- | --------------------------------------------------------------------- | --------------------------------------------------------- |
+| `list_datasets`      | none                                                                  | Registered datasets and served body sets, with their URLs |
+| `register_dataset`   | `id`, `folder` (absolute), optional `title` and `descriptors` by role | Descriptor URLs; an existing id is replaced               |
+| `describe_dataset`   | `id`                                                                  | Descriptors as served, tile count and bytes per level     |
+| `unregister_dataset` | `id`                                                                  | Removes the entry; the files are untouched                |
+| `server_info`        | none                                                                  | HTTP base URL, slot, broker and registry path             |
+
+Without `descriptors`, registration looks for `imagery.json`, `elevation.json` and `normals.json`, then for any top-level descriptor keyed by its `content`. Each descriptor needs a string `scheme`, a `content`, a relative `tiles` template naming `{z}`, `{x}` and `{y}`, and integer `minLOD` and `maxLOD`. At least one tile of level `minLOD` must exist where the template names it. The check is scheme-agnostic: cube descriptors (`spacexr-cube-equiangular/1`) and projected ones (`spacexr-web-mercator/1`) pass alike, and the service serves what each declares.
+
+The registry is kept in `.local/mcp-datasets.json`, which is not versioned. Each entry records `id`, `title`, the absolute `folder`, its `descriptors` by role and `registeredAt`.
 
 ## Jezero CTX diagnostic
 
