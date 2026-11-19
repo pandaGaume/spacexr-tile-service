@@ -10,6 +10,15 @@ import {
 import { DESCRIPTOR_ROLES, rewriteTiles, tileStatistics } from "./descriptor";
 import { descriptorUrls } from "./http";
 import { checkId, DatasetError, inspectDataset, type DatasetRegistry, type IDatasetRequest } from "./registry";
+import {
+    checkExternalTilesets,
+    checkTileset,
+    DEFAULT_TILESET_ROOT,
+    externalTilesetUris,
+    inspectTileset,
+    tilesetUrls,
+    type ITilesetRequest,
+} from "./tileset";
 
 /** A built-in body set served next to the registered datasets, with its entry points. */
 export interface IBuiltinSet {
@@ -44,6 +53,11 @@ const NO_ARGUMENTS = { type: "object", properties: {}, additionalProperties: fal
 const ID_ARGUMENT = {
     type: "string",
     description: 'Dataset id as it appears in URLs: lower case letters, digits, "-" or "_".',
+} as const;
+
+const TILESET_ID_ARGUMENT = {
+    type: "string",
+    description: 'Tileset id as it appears in URLs: lower case letters, digits, "-" or "_".',
 } as const;
 
 /** The tools of the `tiles` slot: a registry of local tile folders served over HTTP by this process. */
@@ -132,10 +146,79 @@ export class TileServiceBehavior extends McpBehaviorBase {
                 },
             },
             {
+                name: "list_tilesets",
+                description:
+                    "List the 3D tileset hierarchies this local tile service serves, each with the HTTP URL of its root " +
+                    "3D Tiles tileset and of the 2D imagery descriptors it advertises. Call this first to find a " +
+                    "tileset id or a root URL to hand to a renderer.",
+                inputSchema: NO_ARGUMENTS,
+            },
+            {
+                name: "register_tileset",
+                description:
+                    "Serve a project folder of this machine that holds a 3D Tiles hierarchy, for instance a GeoModels " +
+                    `Studio project with ${DEFAULT_TILESET_ROOT} and tiles/2d/*.json. Every file of the folder with a ` +
+                    "tile extension (.json, .glb, .b3dm, .pnts, .i3dm, .cmpt, .subtree, .bin, .png, .jpg, .jpeg, .webp, " +
+                    ".ktx2) is served unchanged under /tilesets/<id>/, so relative URIs between tilesets, such as " +
+                    "../../other/tiles/3d/tileset.json, keep working as long as their target is inside the folder: " +
+                    "register the parent folder when a tileset links to a sibling project. The root must parse as a " +
+                    "3D Tiles tileset (asset.version and root); external tilesets it names that are missing or outside " +
+                    "the folder give warnings. Registering an existing id replaces it. Returns the root and imagery URLs.",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        id: TILESET_ID_ARGUMENT,
+                        title: { type: "string", description: "Human-readable name. Defaults to the id." },
+                        folder: {
+                            type: "string",
+                            description:
+                                "Absolute path of the folder to serve on the machine running the tile service.",
+                        },
+                        root: {
+                            type: "string",
+                            description: `Path of the root 3D tileset, relative to the folder. Defaults to ${DEFAULT_TILESET_ROOT}.`,
+                        },
+                        imagery: {
+                            type: "array",
+                            items: { type: "string" },
+                            description:
+                                "Paths of 2D tile descriptors to advertise, relative to the folder, for instance " +
+                                "tiles/2d/orthophoto.json. Their relative `tiles` template is served unchanged and " +
+                                "resolves against the descriptor URL.",
+                        },
+                    },
+                    required: ["id", "folder"],
+                    additionalProperties: false,
+                },
+            },
+            {
+                name: "describe_tileset",
+                description:
+                    "Describe one registered tileset: the folder, the root and imagery URLs, the root asset version, " +
+                    "the external tilesets the root names, and warnings for those that are missing or outside the folder.",
+                inputSchema: {
+                    type: "object",
+                    properties: { id: TILESET_ID_ARGUMENT },
+                    required: ["id"],
+                    additionalProperties: false,
+                },
+            },
+            {
+                name: "unregister_tileset",
+                description:
+                    "Stop serving a registered tileset. Its files are left untouched; only the registry entry is removed.",
+                inputSchema: {
+                    type: "object",
+                    properties: { id: TILESET_ID_ARGUMENT },
+                    required: ["id"],
+                    additionalProperties: false,
+                },
+            },
+            {
                 name: "server_info",
                 description:
                     "Where this tile service runs: the HTTP base URL tiles are served from, the broker slot and broker " +
-                    "address it is published on, and the path of the registry file.",
+                    "address it is published on, the path of the registry file, and the registered datasets and tilesets.",
                 inputSchema: NO_ARGUMENTS,
             },
         ];
@@ -204,18 +287,85 @@ export class TileServiceBehavior extends McpBehaviorBase {
                         throw new DatasetError(`no dataset "${id}" to unregister: call list_datasets for the ids`);
                     return json({ id, unregistered: true });
                 }
+                case "list_tilesets":
+                    return json({
+                        tilesets: registry.listTilesets().map((entry) => ({
+                            id: entry.id,
+                            title: entry.title,
+                            folder: entry.folder,
+                            registeredAt: entry.registeredAt,
+                            ...tilesetUrls(entry, baseUrl),
+                        })),
+                    });
+                case "register_tileset": {
+                    const { entry, warnings } = await inspectTileset(args as unknown as ITilesetRequest);
+                    const replaced = registry.getTileset(entry.id) !== undefined;
+                    await registry.putTileset(entry);
+                    return json({
+                        id: entry.id,
+                        title: entry.title,
+                        folder: entry.folder,
+                        replaced,
+                        ...tilesetUrls(entry, baseUrl),
+                        warnings,
+                    });
+                }
+                case "describe_tileset": {
+                    const entry = registry.getTileset(checkId(args.id, "tileset"));
+                    if (!entry)
+                        throw new DatasetError(`no tileset "${String(args.id)}": call list_tilesets for the ids`);
+                    let tileset: unknown;
+                    try {
+                        tileset = JSON.parse(await readFile(join(entry.folder, entry.root), "utf8"));
+                    } catch (error) {
+                        throw new DatasetError(
+                            `root ${entry.root} of tileset "${entry.id}" is unreadable: ${(error as Error).message}; ` +
+                                "register the tileset again once the root is rebuilt",
+                        );
+                    }
+                    const errors = checkTileset(tileset);
+                    return json({
+                        id: entry.id,
+                        title: entry.title,
+                        folder: entry.folder,
+                        registeredAt: entry.registeredAt,
+                        rootPath: entry.root,
+                        imageryPaths: entry.imagery,
+                        ...tilesetUrls(entry, baseUrl),
+                        assetVersion: (tileset as { asset?: { version?: unknown } } | null)?.asset?.version ?? null,
+                        externalTilesets: errors.length === 0 ? externalTilesetUris(tileset) : [],
+                        warnings:
+                            errors.length === 0
+                                ? await checkExternalTilesets(entry.folder, entry.root, tileset)
+                                : errors.map((error) => `root: ${error}`),
+                    });
+                }
+                case "unregister_tileset": {
+                    const id = checkId(args.id, "tileset");
+                    if (!(await registry.removeTileset(id)))
+                        throw new DatasetError(`no tileset "${id}" to unregister: call list_tilesets for the ids`);
+                    return json({ id, unregistered: true });
+                }
                 case "server_info":
                     return json({
                         baseUrl,
                         datasetsUrl: `${baseUrl}/datasets`,
+                        tilesetsUrl: `${baseUrl}/tilesets`,
                         slot: this._context.slot,
                         broker: this._context.broker,
                         registry: registry.path,
+                        datasets: registry.list().map(({ id, title }) => ({ id, title })),
+                        tilesets: registry.listTilesets().map((entry) => ({
+                            id: entry.id,
+                            title: entry.title,
+                            root: tilesetUrls(entry, baseUrl).root,
+                        })),
                         builtin: this._context.builtins.map(({ id, root }) => ({ id, root })),
                     });
                 default:
                     return failure(
-                        `unknown tool ${name}: call list_datasets, register_dataset, describe_dataset, unregister_dataset or server_info`,
+                        `unknown tool ${name}: call list_datasets, register_dataset, describe_dataset, unregister_dataset, ` +
+                            "list_tilesets, register_tileset, describe_tileset, unregister_tileset or server_info",
                     );
             }
         } catch (error) {

@@ -65,6 +65,19 @@ Without `descriptors`, registration looks for `imagery.json`, `elevation.json` a
 
 The registry is kept in `.local/mcp-datasets.json`, which is not versioned. Each entry records `id`, `title`, the absolute `folder`, its `descriptors` by role and `registeredAt`.
 
+### 3D tileset hierarchies
+
+A project folder holding a 3D Tiles hierarchy, such as a GeoModels Studio project with `tiles/3d/tileset.json` and `tiles/2d/*.json`, is registered as a tileset and served under `/tilesets/<id>/<path>`. Every file of the folder whose extension is `.json`, `.glb`, `.b3dm`, `.pnts`, `.i3dm`, `.cmpt`, `.subtree`, `.bin`, `.png`, `.jpg`, `.jpeg`, `.webp` or `.ktx2` is served as it is on disk: tileset JSON is never rewritten, so the client resolves relative URIs against the document URL exactly as on disk, and a 2D descriptor keeps its relative `tiles` template. A URI may climb with `..` into a sibling or child project as long as its target stays inside the registered folder; when a project links to a sibling, register their common parent with `root` pointing at the project's tileset. Paths are checked segment by segment (no `..`, `\`, `:` or empty segment, 400 otherwise, and 400 for bad percent-encoding), must stay inside the folder after symbolic links are resolved, and answer `Cache-Control: no-cache` with an ETag, since Studio rebuilds tiles in place. `GET /tilesets` lists the registry.
+
+| Tool                 | Arguments                                                                                           | Result                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `list_tilesets`      | none                                                                                                | Registered tilesets with their root and imagery URLs           |
+| `register_tileset`   | `id`, `folder` (absolute), optional `title`, `root` (default `tiles/3d/tileset.json`) and `imagery` | Root and imagery URLs and warnings; an existing id is replaced |
+| `describe_tileset`   | `id`                                                                                                | URLs, root asset version, external tilesets and warnings       |
+| `unregister_tileset` | `id`                                                                                                | Removes the entry; the files are untouched                     |
+
+The root must parse as a 3D Tiles tileset (`asset.version` and `root`). External tilesets it names that are missing or outside the folder give warnings, not refusals. Each `imagery` path must be a tile descriptor; a missing `minLOD` tile is a warning. Tilesets are kept in the same registry file, in a `tilesets` array beside `datasets`; a file without it opens unchanged.
+
 ## Jezero CTX diagnostic
 
 [Rapport de diagnostic et de correction expérimentale](mars/jezero/Rapport_Jezero_CTX_diagnostic_correction.docx) : analyse de la discontinuité CTX, méthode de correction et limites de validation. La correction reste expérimentale et doit être comparée à la source avant intégration.

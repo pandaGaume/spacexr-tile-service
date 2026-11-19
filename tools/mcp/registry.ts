@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { checkDescriptor, DESCRIPTOR_ROLES, findTiles, type DescriptorRole, type ITileDescriptor } from "./descriptor";
+import type { ITilesetEntry } from "./tileset";
 
 /** A dataset folder served under `/datasets/<id>/`. Descriptor names are file names inside the folder. */
 export interface IDatasetEntry {
@@ -25,11 +26,11 @@ export class DatasetError extends Error {}
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 const DESCRIPTOR_FILE = /^[^/\\]+\.json$/u;
 
-/** Check a dataset id: lower case letters, digits, `-` and `_`, as it appears in URLs. */
-export function checkId(id: unknown): string {
+/** Check a dataset or tileset id: lower case letters, digits, `-` and `_`, as it appears in URLs. */
+export function checkId(id: unknown, kind: "dataset" | "tileset" = "dataset"): string {
     if (typeof id !== "string" || !ID.test(id))
         throw new DatasetError(
-            `"${String(id)}" is not a dataset id: use 1 to 64 lower case letters, digits, "-" or "_", starting with a letter or digit`,
+            `"${String(id)}" is not a ${kind} id: use 1 to 64 lower case letters, digits, "-" or "_", starting with a letter or digit`,
         );
     return id;
 }
@@ -140,9 +141,13 @@ export async function inspectDataset(
     };
 }
 
-/** Datasets served by this process, kept in a JSON file so a restart serves the same set. */
+/**
+ * Datasets and tilesets served by this process, kept in one JSON file (`datasets` and `tilesets` arrays) so a restart
+ * serves the same sets. A file without `tilesets` opens as before. Dataset and tileset ids are separate namespaces.
+ */
 export class DatasetRegistry {
     private readonly _entries = new Map<string, IDatasetEntry>();
+    private readonly _tilesets = new Map<string, ITilesetEntry>();
 
     private constructor(readonly path: string) {}
 
@@ -156,8 +161,9 @@ export class DatasetRegistry {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
         if (text !== undefined) {
-            const value = JSON.parse(text) as { datasets?: IDatasetEntry[] };
+            const value = JSON.parse(text) as { datasets?: IDatasetEntry[]; tilesets?: ITilesetEntry[] };
             for (const entry of value.datasets ?? []) registry._entries.set(entry.id, entry);
+            for (const entry of value.tilesets ?? []) registry._tilesets.set(entry.id, entry);
         }
         return registry;
     }
@@ -183,11 +189,35 @@ export class DatasetRegistry {
         return existed;
     }
 
+    listTilesets(): ITilesetEntry[] {
+        return [...this._tilesets.values()].sort((a, b) => a.id.localeCompare(b.id));
+    }
+
+    getTileset(id: string): ITilesetEntry | undefined {
+        return this._tilesets.get(id);
+    }
+
+    /** Store a tileset entry, replacing one with the same id, and write the file. */
+    async putTileset(entry: ITilesetEntry): Promise<void> {
+        this._tilesets.set(entry.id, entry);
+        await this._save();
+    }
+
+    /** Remove a tileset entry and write the file. Answers whether it existed. */
+    async removeTileset(id: string): Promise<boolean> {
+        const existed = this._tilesets.delete(id);
+        if (existed) await this._save();
+        return existed;
+    }
+
     /** Write to a temporary file first, so a stopped process never leaves half a registry. */
     private async _save(): Promise<void> {
         await mkdir(dirname(this.path), { recursive: true });
         const temporary = `${this.path}.${process.pid}.tmp`;
-        await writeFile(temporary, `${JSON.stringify({ datasets: this.list() }, null, 2)}\n`);
+        await writeFile(
+            temporary,
+            `${JSON.stringify({ datasets: this.list(), tilesets: this.listTilesets() }, null, 2)}\n`,
+        );
         await rename(temporary, this.path);
     }
 }

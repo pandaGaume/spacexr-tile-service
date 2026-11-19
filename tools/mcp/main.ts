@@ -6,7 +6,7 @@ import { McpServerBuilder, type IMcpServer } from "@cyanmycelium/mcp-core";
 import { DirectTransport } from "@cyanmycelium/mcp-broker-provider";
 import { createBodyRouter } from "../tile-bodies";
 import { TileServiceBehavior, type IBuiltinSet } from "./behavior";
-import { createDatasetHandler } from "./http";
+import { createDatasetHandler, createTilesetHandler } from "./http";
 import { DatasetRegistry } from "./registry";
 
 const USAGE =
@@ -69,11 +69,12 @@ if (marsRoot)
 
 const bodies = createBodyRouter({ moon: moonRoot, mars: marsRoot });
 const datasets = createDatasetHandler(registry, baseUrl);
+const tilesets = createTilesetHandler(registry, baseUrl);
 const http = createServer((request, response) => {
     const pathname = request.url?.split("?", 1)[0] ?? "/";
     if (pathname === "/") {
         response.writeHead(302, { Location: "/datasets", "Access-Control-Allow-Origin": "*" }).end();
-    } else if (!datasets(request, response) && !bodies(request, response)) {
+    } else if (!datasets(request, response) && !tilesets(request, response) && !bodies(request, response)) {
         response
             .writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" })
             .end("Unknown tile set");
@@ -83,7 +84,7 @@ await new Promise<void>((accept, reject) => {
     http.once("error", reject);
     http.listen(options.port, options.host, accept);
 });
-console.log(`[tiles] HTTP ${baseUrl}/datasets (registry ${registry.path})`);
+console.log(`[tiles] HTTP ${baseUrl}/datasets and ${baseUrl}/tilesets (registry ${registry.path})`);
 for (const set of builtins) console.log(`[tiles] built-in ${set.id} from ${set.root}`);
 
 const behavior = new TileServiceBehavior({
@@ -112,12 +113,13 @@ const publish = async (): Promise<void> => {
                             name: "SpaceXR tiles",
                             version: "1.0.0",
                             description:
-                                "Local planetary tile datasets served over HTTP, with a registry of tile folders.",
+                                "Local planetary tile datasets and 3D tileset hierarchies served over HTTP, with a registry of folders.",
                         },
                         instructions:
                             `Serves tile folders of this machine over HTTP at ${baseUrl}. list_datasets gives the ` +
                             "descriptor URLs to hand to a renderer; register_dataset serves a new folder; " +
-                            "describe_dataset scans one; server_info tells where everything lives.",
+                            "describe_dataset scans one; list_tilesets and register_tileset do the same for 3D Tiles project " +
+                            "folders, served unchanged under /tilesets/<id>/; server_info tells where everything lives.",
                     }),
                 })
                 .withTransport(new DirectTransport(`${options.broker}/provider/${encodeURIComponent(options.slot)}`))

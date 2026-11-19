@@ -1,9 +1,10 @@
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, relative, resolve, sep } from "node:path";
 import { checkDescriptor, rewriteTiles } from "./descriptor";
 import type { DatasetRegistry, IDatasetEntry } from "./registry";
+import { isInside, TILESET_CONTENT_TYPES, tilesetUrls } from "./tileset";
 
 /** Media types of the files a dataset folder may serve. Other files stay private. */
 export const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -30,6 +31,22 @@ export function descriptorUrls(entry: IDatasetEntry, base: string): Record<strin
     );
 }
 
+/** Set the CORS headers and answer OPTIONS and unsupported methods. Answers whether the response is done. */
+function answerPreflight(request: IncomingMessage, response: ServerResponse): boolean {
+    response.setHeader("Access-Control-Allow-Origin", "*");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    if (request.method === "OPTIONS") {
+        response.writeHead(204, { "Access-Control-Allow-Methods": "GET, HEAD", "Access-Control-Max-Age": "86400" });
+        response.end();
+        return true;
+    }
+    if (request.method !== "GET" && request.method !== "HEAD") {
+        response.writeHead(405, { Allow: "GET, HEAD" }).end();
+        return true;
+    }
+    return false;
+}
+
 function send(response: ServerResponse, status: number, body: string, type = "text/plain; charset=utf-8"): void {
     response.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store" });
     response.end(body);
@@ -47,17 +64,7 @@ export function createDatasetHandler(
     return (request, response) => {
         const pathname = request.url?.split("?", 1)[0] ?? "/";
         if (pathname !== "/datasets" && !pathname.startsWith("/datasets/")) return false;
-        response.setHeader("Access-Control-Allow-Origin", "*");
-        response.setHeader("X-Content-Type-Options", "nosniff");
-        if (request.method === "OPTIONS") {
-            response.writeHead(204, { "Access-Control-Allow-Methods": "GET, HEAD", "Access-Control-Max-Age": "86400" });
-            response.end();
-            return true;
-        }
-        if (request.method !== "GET" && request.method !== "HEAD") {
-            response.writeHead(405, { Allow: "GET, HEAD" }).end();
-            return true;
-        }
+        if (answerPreflight(request, response)) return true;
         void serve(registry, requestBase(request, fallbackBase), pathname, request, response).catch((error) => {
             if (!response.headersSent) send(response, 500, error instanceof Error ? error.message : String(error));
             else response.destroy();
@@ -142,6 +149,108 @@ async function serve(
     const headers = {
         "Content-Type": type,
         "Cache-Control": "public, max-age=3600",
+        ETag: etag,
+        "Last-Modified": info.mtime.toUTCString(),
+    };
+    if (request.headers["if-none-match"] === etag) {
+        response.writeHead(304, headers).end();
+        return;
+    }
+    response.writeHead(200, { ...headers, "Content-Length": String(info.size) });
+    if (request.method === "HEAD") {
+        response.end();
+        return;
+    }
+    const stream = createReadStream(file);
+    stream.on("error", () => response.destroy());
+    stream.pipe(response);
+}
+
+/**
+ * Serve registered tilesets: `GET /tilesets` lists them and `GET /tilesets/<id>/<path>` streams any file of the
+ * folder whose extension is allowed. Files are served as they are on disk, tileset JSON included, so relative URIs
+ * resolve against the document URL as they do on disk, including `..` between project folders under the registered
+ * folder. Answers false when the path is not under `/tilesets`.
+ */
+export function createTilesetHandler(
+    registry: DatasetRegistry,
+    fallbackBase: string,
+): (request: IncomingMessage, response: ServerResponse) => boolean {
+    return (request, response) => {
+        const pathname = request.url?.split("?", 1)[0] ?? "/";
+        if (pathname !== "/tilesets" && !pathname.startsWith("/tilesets/")) return false;
+        if (answerPreflight(request, response)) return true;
+        void serveTileset(registry, requestBase(request, fallbackBase), pathname, request, response).catch((error) => {
+            if (!response.headersSent) send(response, 500, error instanceof Error ? error.message : String(error));
+            else response.destroy();
+        });
+        return true;
+    };
+}
+
+async function serveTileset(
+    registry: DatasetRegistry,
+    base: string,
+    pathname: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+): Promise<void> {
+    if (pathname === "/tilesets" || pathname === "/tilesets/") {
+        const body = registry
+            .listTilesets()
+            .map((entry) => ({ id: entry.id, title: entry.title, ...tilesetUrls(entry, base) }));
+        send(response, 200, JSON.stringify({ tilesets: body }), "application/json");
+        return;
+    }
+    let parts: string[];
+    try {
+        parts = pathname.slice("/tilesets/".length).split("/").map(decodeURIComponent);
+    } catch {
+        send(response, 400, "Malformed path: a segment is not valid percent-encoding");
+        return;
+    }
+    const entry = registry.getTileset(parts[0] ?? "");
+    if (!entry) {
+        send(response, 404, `Unknown tileset ${parts[0] ?? ""}: call list_tilesets for the ids`);
+        return;
+    }
+    const filePath = parts.slice(1);
+    if (
+        filePath.length === 0 ||
+        filePath.some(
+            (part) => part === "" || part === "." || part === ".." || /[\\/:]/u.test(part) || part.includes("\u0000"),
+        )
+    ) {
+        send(response, 400, 'Bad path: segments must be names, without "..", "\\", ":" or empty parts');
+        return;
+    }
+    const file = resolve(entry.folder, ...filePath);
+    const type = TILESET_CONTENT_TYPES[extname(file).toLowerCase()];
+    if (!isInside(entry.folder, file) || type === undefined) {
+        send(response, 404, "Not found");
+        return;
+    }
+    let info;
+    try {
+        // A symbolic link inside the folder must not lead out of it.
+        if (!isInside(await realpath(entry.folder), await realpath(file))) {
+            send(response, 404, "Not found");
+            return;
+        }
+        info = await stat(file);
+    } catch {
+        send(response, 404, "File not found");
+        return;
+    }
+    if (!info.isFile()) {
+        send(response, 404, "File not found");
+        return;
+    }
+    // Studio rebuilds tiles in place: every request revalidates, and the ETag keeps it cheap.
+    const etag = `"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"`;
+    const headers = {
+        "Content-Type": type,
+        "Cache-Control": "no-cache",
         ETag: etag,
         "Last-Modified": info.mtime.toUTCString(),
     };
