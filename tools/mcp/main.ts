@@ -6,12 +6,13 @@ import { McpServerBuilder, type IMcpServer } from "@cyanmycelium/mcp-core";
 import { DirectTransport } from "@cyanmycelium/mcp-broker-provider";
 import { createBodyRouter } from "../tile-bodies";
 import { TileServiceBehavior, type IBuiltinSet } from "./behavior";
-import { createDatasetHandler, createTilesetHandler } from "./http";
+import { checkPathSegment, createDatasetHandler, createTilesetHandler, DEFAULT_DATASETS_PATH } from "./http";
 import { DatasetRegistry } from "./registry";
+import { DEFAULT_TILESETS_PATH } from "./tileset";
 
 const USAGE =
     "Usage: npm run tiles:mcp -- [--slot NAME] [--broker ws://HOST:PORT] [--host HOST] [--port PORT] " +
-    "[--registry FILE] [--moon-root DIRECTORY] [--mars-root DIRECTORY]";
+    "[--registry FILE] [--datasets NAME] [--tilesets NAME] [--moon-root DIRECTORY] [--mars-root DIRECTORY]";
 const REPOSITORY = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const options = {
@@ -20,6 +21,8 @@ const options = {
     host: "127.0.0.1",
     port: 8795,
     registry: resolve(REPOSITORY, ".local/mcp-datasets.json"),
+    datasets: process.env.TILES_DATASETS_PATH ?? DEFAULT_DATASETS_PATH,
+    tilesets: process.env.TILES_TILESETS_PATH ?? DEFAULT_TILESETS_PATH,
     moonRoot: process.env.LUNAR_DATA_ROOT ?? "F:/LunarData",
     marsRoot: process.env.MARS_DATA_ROOT ?? "F:/MarsData",
 };
@@ -32,6 +35,8 @@ for (let index = 0; index < args.length; index += 2) {
     else if (args[index] === "--host") options.host = value;
     else if (args[index] === "--port") options.port = Number(value);
     else if (args[index] === "--registry") options.registry = resolve(value);
+    else if (args[index] === "--datasets") options.datasets = value;
+    else if (args[index] === "--tilesets") options.tilesets = value;
     else if (args[index] === "--moon-root") options.moonRoot = value;
     else if (args[index] === "--mars-root") options.marsRoot = value;
     else throw new Error(USAGE);
@@ -39,6 +44,17 @@ for (let index = 0; index < args.length; index += 2) {
 if (!/^[A-Za-z0-9_-]{1,64}$/u.test(options.slot)) throw new Error(`"${options.slot}" is not a slot name`);
 if (!/^wss?:\/\//u.test(options.broker))
     throw new Error(`--broker must be a ws:// or wss:// URL, not ${options.broker}`);
+checkPathSegment(options.datasets, "--datasets");
+checkPathSegment(options.tilesets, "--tilesets");
+// The built-in bodies are served under /moon and /mars, before nothing else claims a path.
+for (const [option, name] of [
+    ["--datasets", options.datasets],
+    ["--tilesets", options.tilesets],
+] as const)
+    if (name === "moon" || name === "mars")
+        throw new Error(`${option} "${name}" is the path of the built-in ${name} set: choose another name`);
+if (options.datasets === options.tilesets)
+    throw new Error(`--datasets and --tilesets are both "${options.tilesets}": give them different names`);
 if (!Number.isInteger(options.port) || options.port < 1024 || options.port > 65535) throw new Error("Invalid port");
 
 const baseUrl = `http://${options.host.includes(":") ? `[${options.host}]` : options.host}:${options.port}`;
@@ -68,12 +84,12 @@ if (marsRoot)
     });
 
 const bodies = createBodyRouter({ moon: moonRoot, mars: marsRoot });
-const datasets = createDatasetHandler(registry, baseUrl);
-const tilesets = createTilesetHandler(registry, baseUrl);
+const datasets = createDatasetHandler(registry, baseUrl, options.datasets);
+const tilesets = createTilesetHandler(registry, baseUrl, options.tilesets);
 const http = createServer((request, response) => {
     const pathname = request.url?.split("?", 1)[0] ?? "/";
     if (pathname === "/") {
-        response.writeHead(302, { Location: "/datasets", "Access-Control-Allow-Origin": "*" }).end();
+        response.writeHead(302, { Location: `/${options.datasets}`, "Access-Control-Allow-Origin": "*" }).end();
     } else if (!datasets(request, response) && !tilesets(request, response) && !bodies(request, response)) {
         response
             .writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" })
@@ -84,7 +100,9 @@ await new Promise<void>((accept, reject) => {
     http.once("error", reject);
     http.listen(options.port, options.host, accept);
 });
-console.log(`[tiles] HTTP ${baseUrl}/datasets and ${baseUrl}/tilesets (registry ${registry.path})`);
+console.log(
+    `[tiles] HTTP ${baseUrl}/${options.datasets} and ${baseUrl}/${options.tilesets} (registry ${registry.path})`,
+);
 for (const set of builtins) console.log(`[tiles] built-in ${set.id} from ${set.root}`);
 
 const behavior = new TileServiceBehavior({
@@ -93,6 +111,8 @@ const behavior = new TileServiceBehavior({
     slot: options.slot,
     broker: options.broker,
     builtins,
+    datasetsPath: options.datasets,
+    tilesetsPath: options.tilesets,
 });
 
 /**
@@ -119,7 +139,8 @@ const publish = async (): Promise<void> => {
                             `Serves tile folders of this machine over HTTP at ${baseUrl}. list_datasets gives the ` +
                             "descriptor URLs to hand to a renderer; register_dataset serves a new folder; " +
                             "describe_dataset scans one; list_tilesets and register_tileset do the same for 3D Tiles project " +
-                            "folders, served unchanged under /tilesets/<id>/; server_info tells where everything lives.",
+                            `folders, served unchanged under ${baseUrl}/${options.tilesets}/<id>/ (datasets under ` +
+                            `${baseUrl}/${options.datasets}/<id>/); server_info tells where everything lives.`,
                     }),
                 })
                 .withTransport(new DirectTransport(`${options.broker}/provider/${encodeURIComponent(options.slot)}`))

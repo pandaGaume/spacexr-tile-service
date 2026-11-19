@@ -224,9 +224,19 @@ function urlPath(path: string): string {
     return path.split("/").map(encodeURIComponent).join("/");
 }
 
-/** The root tileset URL and the imagery descriptor URLs of a tileset under a server base URL. */
-export function tilesetUrls(entry: ITilesetEntry, base: string): { root: string; imagery: string[] } {
-    const prefix = `${base}/tilesets/${entry.id}/`;
+/** URL path segment under which tilesets are served unless the process is launched with another one. */
+export const DEFAULT_TILESETS_PATH = "tilesets";
+
+/**
+ * The root tileset URL and the imagery descriptor URLs of a tileset under a server base URL, with tilesets served
+ * under `/<path>/`.
+ */
+export function tilesetUrls(
+    entry: ITilesetEntry,
+    base: string,
+    path: string = DEFAULT_TILESETS_PATH,
+): { root: string; imagery: string[] } {
+    const prefix = `${base}/${path}/${entry.id}/`;
     return {
         root: `${prefix}${urlPath(entry.root)}`,
         imagery: entry.imagery.map((path) => `${prefix}${urlPath(path)}`),

@@ -213,4 +213,25 @@ describe("dataset HTTP handler", () => {
         const list = await (await fetch(`${base}/datasets`)).json();
         expect(list.datasets[0].descriptors.imagery).toBe(`${base}/datasets/earth/imagery.json`);
     });
+
+    it("serves under a path named at launch", async () => {
+        const registry = await DatasetRegistry.open(join(folder, "registry.json"));
+        const handler = createDatasetHandler(registry, "http://unused", "layers");
+        const named = createServer((request, response) => {
+            if (!handler(request, response)) response.writeHead(418).end();
+        });
+        await new Promise<void>((accept) => named.listen(0, "127.0.0.1", accept));
+        const address = named.address();
+        const root = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+        try {
+            const descriptor = await (await fetch(`${root}/layers/earth/imagery.json`)).json();
+            expect(descriptor.tiles).toBe(`${root}/layers/earth/{z}/{x}/{y}.png`);
+            expect((await fetch(`${root}/layers/earth/1/0/0.png`)).status).toBe(200);
+            expect((await fetch(`${root}/datasets/earth/1/0/0.png`)).status).toBe(418);
+            const list = await (await fetch(`${root}/layers`)).json();
+            expect(list.datasets[0].descriptors.imagery).toBe(`${root}/layers/earth/imagery.json`);
+        } finally {
+            await new Promise((accept) => named.close(accept));
+        }
+    });
 });

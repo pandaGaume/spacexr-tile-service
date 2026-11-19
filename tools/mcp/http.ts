@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, relative, resolve, sep } from "node:path";
 import { checkDescriptor, rewriteTiles } from "./descriptor";
 import type { DatasetRegistry, IDatasetEntry } from "./registry";
-import { isInside, TILESET_CONTENT_TYPES, tilesetUrls } from "./tileset";
+import { DEFAULT_TILESETS_PATH, isInside, TILESET_CONTENT_TYPES, tilesetUrls } from "./tileset";
 
 /** Media types of the files a dataset folder may serve. Other files stay private. */
 export const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -16,6 +16,22 @@ export const CONTENT_TYPES: Readonly<Record<string, string>> = {
     ".bin": "application/octet-stream",
 };
 
+/** URL path segment under which datasets are served unless the process is launched with another one. */
+export const DEFAULT_DATASETS_PATH = "datasets";
+
+/**
+ * Check the URL path segment given at launch for datasets or tilesets: one segment of letters, digits, "-" or "_".
+ * `option` names the command line option in the error.
+ */
+export function checkPathSegment(value: string, option: string): string {
+    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(value))
+        throw new Error(
+            `${option} "${value}" is not a URL path segment: use 1 to 64 letters, digits, "-" or "_", ` +
+                `without "/", for example ${option} ${option === "--datasets" ? "datasets" : "tilesets"}`,
+        );
+    return value;
+}
+
 /** Base URL of this server as the request reached it, so descriptors work behind any loopback alias. */
 export function requestBase(request: IncomingMessage, fallback: string): string {
     const host = request.headers.host;
@@ -24,10 +40,14 @@ export function requestBase(request: IncomingMessage, fallback: string): string 
     return `${protocol}://${host}`;
 }
 
-/** Descriptor URLs of a dataset under a server base URL. */
-export function descriptorUrls(entry: IDatasetEntry, base: string): Record<string, string> {
+/** Descriptor URLs of a dataset under a server base URL, with datasets served under `/<path>/`. */
+export function descriptorUrls(
+    entry: IDatasetEntry,
+    base: string,
+    path: string = DEFAULT_DATASETS_PATH,
+): Record<string, string> {
     return Object.fromEntries(
-        Object.entries(entry.descriptors).map(([role, file]) => [role, `${base}/datasets/${entry.id}/${file}`]),
+        Object.entries(entry.descriptors).map(([role, file]) => [role, `${base}/${path}/${entry.id}/${file}`]),
     );
 }
 
@@ -55,17 +75,19 @@ function send(response: ServerResponse, status: number, body: string, type = "te
 /**
  * Serve registered datasets: `GET /datasets` lists them, `GET /datasets/<id>/<descriptor>.json` returns a
  * descriptor with its `tiles` template made absolute, and `GET /datasets/<id>/<path>` streams a tile. Answers false
- * when the path is not under `/datasets`.
+ * when the path is not under `/datasets`. `path` replaces the `datasets` segment.
  */
 export function createDatasetHandler(
     registry: DatasetRegistry,
     fallbackBase: string,
+    path: string = DEFAULT_DATASETS_PATH,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
     return (request, response) => {
         const pathname = request.url?.split("?", 1)[0] ?? "/";
-        if (pathname !== "/datasets" && !pathname.startsWith("/datasets/")) return false;
+        if (pathname !== `/${path}` && !pathname.startsWith(`/${path}/`)) return false;
         if (answerPreflight(request, response)) return true;
-        void serve(registry, requestBase(request, fallbackBase), pathname, request, response).catch((error) => {
+        const base = requestBase(request, fallbackBase);
+        void serve(registry, base, path, pathname, request, response).catch((error) => {
             if (!response.headersSent) send(response, 500, error instanceof Error ? error.message : String(error));
             else response.destroy();
         });
@@ -76,22 +98,23 @@ export function createDatasetHandler(
 async function serve(
     registry: DatasetRegistry,
     base: string,
+    path: string,
     pathname: string,
     request: IncomingMessage,
     response: ServerResponse,
 ): Promise<void> {
-    if (pathname === "/datasets" || pathname === "/datasets/") {
+    if (pathname === `/${path}` || pathname === `/${path}/`) {
         const body = registry.list().map((entry) => ({
             id: entry.id,
             title: entry.title,
-            descriptors: descriptorUrls(entry, base),
+            descriptors: descriptorUrls(entry, base, path),
         }));
         send(response, 200, JSON.stringify({ datasets: body }), "application/json");
         return;
     }
     let parts: string[];
     try {
-        parts = pathname.slice("/datasets/".length).split("/").map(decodeURIComponent);
+        parts = pathname.slice(`/${path}/`.length).split("/").map(decodeURIComponent);
     } catch {
         send(response, 400, "Malformed path");
         return;
@@ -129,7 +152,7 @@ async function serve(
             send(response, 500, `Descriptor ${tilePath[0]} is refused: ${check.errors.join("; ")}`);
             return;
         }
-        const body = JSON.stringify(rewriteTiles(check.descriptor, `${base}/datasets/${entry.id}/`));
+        const body = JSON.stringify(rewriteTiles(check.descriptor, `${base}/${path}/${entry.id}/`));
         response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-cache" });
         response.end(request.method === "HEAD" ? undefined : body);
         return;
@@ -170,17 +193,19 @@ async function serve(
  * Serve registered tilesets: `GET /tilesets` lists them and `GET /tilesets/<id>/<path>` streams any file of the
  * folder whose extension is allowed. Files are served as they are on disk, tileset JSON included, so relative URIs
  * resolve against the document URL as they do on disk, including `..` between project folders under the registered
- * folder. Answers false when the path is not under `/tilesets`.
+ * folder. Answers false when the path is not under `/tilesets`. `path` replaces the `tilesets` segment.
  */
 export function createTilesetHandler(
     registry: DatasetRegistry,
     fallbackBase: string,
+    path: string = DEFAULT_TILESETS_PATH,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
     return (request, response) => {
         const pathname = request.url?.split("?", 1)[0] ?? "/";
-        if (pathname !== "/tilesets" && !pathname.startsWith("/tilesets/")) return false;
+        if (pathname !== `/${path}` && !pathname.startsWith(`/${path}/`)) return false;
         if (answerPreflight(request, response)) return true;
-        void serveTileset(registry, requestBase(request, fallbackBase), pathname, request, response).catch((error) => {
+        const base = requestBase(request, fallbackBase);
+        void serveTileset(registry, base, path, pathname, request, response).catch((error) => {
             if (!response.headersSent) send(response, 500, error instanceof Error ? error.message : String(error));
             else response.destroy();
         });
@@ -191,20 +216,21 @@ export function createTilesetHandler(
 async function serveTileset(
     registry: DatasetRegistry,
     base: string,
+    path: string,
     pathname: string,
     request: IncomingMessage,
     response: ServerResponse,
 ): Promise<void> {
-    if (pathname === "/tilesets" || pathname === "/tilesets/") {
+    if (pathname === `/${path}` || pathname === `/${path}/`) {
         const body = registry
             .listTilesets()
-            .map((entry) => ({ id: entry.id, title: entry.title, ...tilesetUrls(entry, base) }));
+            .map((entry) => ({ id: entry.id, title: entry.title, ...tilesetUrls(entry, base, path) }));
         send(response, 200, JSON.stringify({ tilesets: body }), "application/json");
         return;
     }
     let parts: string[];
     try {
-        parts = pathname.slice("/tilesets/".length).split("/").map(decodeURIComponent);
+        parts = pathname.slice(`/${path}/`.length).split("/").map(decodeURIComponent);
     } catch {
         send(response, 400, "Malformed path: a segment is not valid percent-encoding");
         return;

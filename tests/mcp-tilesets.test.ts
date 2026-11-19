@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createTilesetHandler } from "../tools/mcp/http";
+import { TileServiceBehavior } from "../tools/mcp/behavior";
+import { checkPathSegment, createTilesetHandler } from "../tools/mcp/http";
 import { DatasetError, DatasetRegistry } from "../tools/mcp/registry";
 import {
     checkRelativePath,
@@ -173,6 +174,15 @@ describe("tileset registration", () => {
             root: "http://host/tilesets/a/my%20project/tiles/3d/tileset.json",
             imagery: ["http://host/tilesets/a/tiles/2d/ortho.json"],
         });
+        expect(tilesetUrls(entry, "http://host", "projects").imagery).toEqual([
+            "http://host/projects/a/tiles/2d/ortho.json",
+        ]);
+    });
+
+    it("accepts one URL path segment as the served path", () => {
+        expect(checkPathSegment("my_projects-2", "--tilesets")).toBe("my_projects-2");
+        for (const bad of ["", "a/b", "../x", "with space", "é"])
+            expect(() => checkPathSegment(bad, "--tilesets")).toThrow(/--tilesets .*letters, digits/u);
     });
 });
 
@@ -264,5 +274,70 @@ describe("tileset HTTP handler", () => {
         }
         expect((await fetch(`${base}/tilesets/workspace/nordx/linked/tiles/3d/tileset.json`)).status).toBe(200);
         expect((await fetch(`${base}/tilesets/nordx/linked/tiles/3d/tileset.json`)).status).toBe(404);
+    });
+});
+
+describe("tilesets under a path named at launch", () => {
+    let server: Server;
+    let base: string;
+    let registry: DatasetRegistry;
+
+    const serve = async (path?: string): Promise<void> => {
+        await workspace();
+        registry = await DatasetRegistry.open(join(folder, "registry.json"));
+        await registry.putTileset((await inspectTileset({ id: "nordx", folder: join(folder, "nordx") })).entry);
+        const handler = createTilesetHandler(registry, "http://unused", path);
+        server = createServer((request, response) => {
+            if (!handler(request, response)) response.writeHead(418).end();
+        });
+        await new Promise<void>((accept) => server.listen(0, "127.0.0.1", accept));
+        const address = server.address();
+        base = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+    };
+    const behavior = (tilesetsPath?: string) =>
+        new TileServiceBehavior({
+            registry,
+            baseUrl: base,
+            slot: "tiles",
+            broker: "ws://x",
+            builtins: [],
+            tilesetsPath,
+        });
+    afterEach(async () => {
+        await new Promise((accept) => server.close(accept));
+    });
+
+    it("serves, lists and describes under the custom path only", async () => {
+        await serve("projects");
+        const root = `${base}/projects/nordx/tiles/3d/tileset.json`;
+        expect((await fetch(root)).status).toBe(200);
+        expect((await fetch(`${base}/tilesets/nordx/tiles/3d/tileset.json`)).status).toBe(418);
+        expect((await fetch(`${base}/projectsx/nordx/tiles/3d/tileset.json`)).status).toBe(418);
+        const list = await (await fetch(`${base}/projects/`)).json();
+        expect(list.tilesets[0].root).toBe(root);
+        const tools = behavior("projects");
+        const described = await tools.executeToolAsync("", "describe_tileset", { id: "nordx" });
+        expect(described.isError).toBe(false);
+        expect(described.structuredContent).toMatchObject({ root, imagery: [] });
+        const listed = await tools.executeToolAsync("", "list_tilesets", {});
+        expect(listed.structuredContent).toMatchObject({ tilesets: [{ id: "nordx", root }] });
+        const info = await tools.executeToolAsync("", "server_info", {});
+        expect(info.structuredContent).toMatchObject({
+            tilesetsUrl: `${base}/projects`,
+            tilesetsPath: "projects",
+            datasetsUrl: `${base}/datasets`,
+            datasetsPath: "datasets",
+            tilesets: [{ id: "nordx", root }],
+        });
+        expect(tools.getTools().find((tool) => tool.name === "register_tileset")?.description).toMatch(
+            /under \/projects\/<id>\//u,
+        );
+    });
+
+    it("keeps tilesets as the default path", async () => {
+        await serve();
+        expect((await fetch(`${base}/tilesets/nordx/tiles/3d/tileset.json`)).status).toBe(200);
+        const info = await behavior().executeToolAsync("", "server_info", {});
+        expect(info.structuredContent).toMatchObject({ tilesetsUrl: `${base}/tilesets`, tilesetsPath: "tilesets" });
     });
 });

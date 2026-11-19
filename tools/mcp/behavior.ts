@@ -8,12 +8,13 @@ import {
     type McpToolResult,
 } from "@cyanmycelium/mcp-core";
 import { DESCRIPTOR_ROLES, rewriteTiles, tileStatistics } from "./descriptor";
-import { descriptorUrls } from "./http";
+import { DEFAULT_DATASETS_PATH, descriptorUrls } from "./http";
 import { checkId, DatasetError, inspectDataset, type DatasetRegistry, type IDatasetRequest } from "./registry";
 import {
     checkExternalTilesets,
     checkTileset,
     DEFAULT_TILESET_ROOT,
+    DEFAULT_TILESETS_PATH,
     externalTilesetUris,
     inspectTileset,
     tilesetUrls,
@@ -35,6 +36,10 @@ export interface ITileServiceContext {
     slot: string;
     broker: string;
     builtins: IBuiltinSet[];
+    /** URL path segment of the served datasets, `datasets` when absent. */
+    datasetsPath?: string;
+    /** URL path segment of the served tilesets, `tilesets` when absent. */
+    tilesetsPath?: string;
 }
 
 const json = (value: Record<string, unknown>): McpToolResult => ({
@@ -159,7 +164,8 @@ export class TileServiceBehavior extends McpBehaviorBase {
                     "Serve a project folder of this machine that holds a 3D Tiles hierarchy, for instance a GeoModels " +
                     `Studio project with ${DEFAULT_TILESET_ROOT} and tiles/2d/*.json. Every file of the folder with a ` +
                     "tile extension (.json, .glb, .b3dm, .pnts, .i3dm, .cmpt, .subtree, .bin, .png, .jpg, .jpeg, .webp, " +
-                    ".ktx2) is served unchanged under /tilesets/<id>/, so relative URIs between tilesets, such as " +
+                    `.ktx2) is served unchanged under /${this._context.tilesetsPath ?? DEFAULT_TILESETS_PATH}/<id>/, ` +
+                    "so relative URIs between tilesets, such as " +
                     "../../other/tiles/3d/tileset.json, keep working as long as their target is inside the folder: " +
                     "register the parent folder when a tileset links to a sibling project. The root must parse as a " +
                     "3D Tiles tileset (asset.version and root); external tilesets it names that are missing or outside " +
@@ -227,6 +233,8 @@ export class TileServiceBehavior extends McpBehaviorBase {
     override async executeToolAsync(_uri: string, name: string, args: Record<string, unknown>): Promise<McpToolResult> {
         try {
             const { registry, baseUrl } = this._context;
+            const datasetsPath = this._context.datasetsPath ?? DEFAULT_DATASETS_PATH;
+            const tilesetsPath = this._context.tilesetsPath ?? DEFAULT_TILESETS_PATH;
             switch (name) {
                 case "list_datasets":
                     return json({
@@ -235,7 +243,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                             title: entry.title,
                             folder: entry.folder,
                             registeredAt: entry.registeredAt,
-                            descriptors: descriptorUrls(entry, baseUrl),
+                            descriptors: descriptorUrls(entry, baseUrl, datasetsPath),
                         })),
                         builtin: this._context.builtins.map(({ id, title, urls }) => ({ id, title, urls })),
                     });
@@ -248,7 +256,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                         title: entry.title,
                         folder: entry.folder,
                         replaced,
-                        descriptors: descriptorUrls(entry, baseUrl),
+                        descriptors: descriptorUrls(entry, baseUrl, datasetsPath),
                         warnings,
                     });
                 }
@@ -256,7 +264,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                     const entry = registry.get(checkId(args.id));
                     if (!entry)
                         throw new DatasetError(`no dataset "${String(args.id)}": call list_datasets for the ids`);
-                    const urls = descriptorUrls(entry, baseUrl);
+                    const urls = descriptorUrls(entry, baseUrl, datasetsPath);
                     const descriptors: Record<string, unknown> = {};
                     let bytes = 0;
                     for (const [role, file] of Object.entries(entry.descriptors)) {
@@ -268,7 +276,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                         descriptors[role] = {
                             file,
                             url: urls[role],
-                            descriptor: rewriteTiles(descriptor, `${baseUrl}/datasets/${entry.id}/`),
+                            descriptor: rewriteTiles(descriptor, `${baseUrl}/${datasetsPath}/${entry.id}/`),
                             ...statistics,
                         };
                     }
@@ -294,7 +302,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                             title: entry.title,
                             folder: entry.folder,
                             registeredAt: entry.registeredAt,
-                            ...tilesetUrls(entry, baseUrl),
+                            ...tilesetUrls(entry, baseUrl, tilesetsPath),
                         })),
                     });
                 case "register_tileset": {
@@ -306,7 +314,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                         title: entry.title,
                         folder: entry.folder,
                         replaced,
-                        ...tilesetUrls(entry, baseUrl),
+                        ...tilesetUrls(entry, baseUrl, tilesetsPath),
                         warnings,
                     });
                 }
@@ -331,7 +339,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                         registeredAt: entry.registeredAt,
                         rootPath: entry.root,
                         imageryPaths: entry.imagery,
-                        ...tilesetUrls(entry, baseUrl),
+                        ...tilesetUrls(entry, baseUrl, tilesetsPath),
                         assetVersion: (tileset as { asset?: { version?: unknown } } | null)?.asset?.version ?? null,
                         externalTilesets: errors.length === 0 ? externalTilesetUris(tileset) : [],
                         warnings:
@@ -349,8 +357,10 @@ export class TileServiceBehavior extends McpBehaviorBase {
                 case "server_info":
                     return json({
                         baseUrl,
-                        datasetsUrl: `${baseUrl}/datasets`,
-                        tilesetsUrl: `${baseUrl}/tilesets`,
+                        datasetsUrl: `${baseUrl}/${datasetsPath}`,
+                        datasetsPath,
+                        tilesetsUrl: `${baseUrl}/${tilesetsPath}`,
+                        tilesetsPath,
                         slot: this._context.slot,
                         broker: this._context.broker,
                         registry: registry.path,
@@ -358,7 +368,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                         tilesets: registry.listTilesets().map((entry) => ({
                             id: entry.id,
                             title: entry.title,
-                            root: tilesetUrls(entry, baseUrl).root,
+                            root: tilesetUrls(entry, baseUrl, tilesetsPath).root,
                         })),
                         builtin: this._context.builtins.map(({ id, root }) => ({ id, root })),
                     });
