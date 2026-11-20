@@ -117,3 +117,17 @@ npx tsx tools/r2/publish-generated-cube.ts --dry-run
 
 The uploader omits `.rows` build-time indexes because the HTTP tile server does not expose or read them.
 Uploads use a temporary loopback Wrangler dev server with a remote R2 binding. The Worker is never deployed; its random bearer token and configuration are removed when the transfer finishes.
+
+## Development maintenance
+
+While publications have no management yet, `tools/r2/dev-maintenance.ts` lists, extends and cleans a bucket through the same kind of temporary loopback Worker (`tools/r2/dev-maintenance-worker.ts`), never deployed, behind a token generated for the run.
+
+```powershell
+npx tsx tools/r2/dev-maintenance.ts inventory --bucket planetary-tiles
+npx tsx tools/r2/dev-maintenance.ts add-region --region tranquillitatis-pit
+npx tsx tools/r2/dev-maintenance.ts delete --bucket planetary-tiles --prefix cube/mars/datasets/mars/global-<revision>/ --yes
+```
+
+- `inventory` sums the objects of a bucket, or of a prefix, by publication folder: the revision folder of a dataset, the first two levels of a key otherwise.
+- `add-region` adds a lunar region, built locally on top of the published revision, to that revision: its tiles, at addresses that did not exist, then `manifest.json`, `elevation.json` and the region record, sent with `no-cache`. It refuses a revision that is not published.
+- `delete` removes every object under a folder prefix, which must end with a slash. It cannot be undone and requires `--yes`.
