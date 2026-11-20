@@ -149,7 +149,7 @@ function smoothstep(value: number): number {
 }
 
 /** Add a standards-compliant PNG iTXt chunk while leaving all pixel chunks byte-for-byte intact. */
-function withPngText(png: Buffer, keyword: string, text: string): Buffer {
+export function withPngText(png: Buffer, keyword: string, text: string): Buffer {
     if (!png.subarray(0, 8).equals(PNG_SIGNATURE)) throw new Error("PNG encoder returned an invalid signature.");
     const type = Buffer.from("iTXt", "ascii"),
         payload = Buffer.concat([
@@ -176,7 +176,8 @@ function withPngText(png: Buffer, keyword: string, text: string): Buffer {
     throw new Error("PNG encoder returned no image data chunk.");
 }
 
-async function loadGlobalFallback(root: string): Promise<ILolaPixels> {
+/** The global LOLA 128 ppd grid, native PDS pixels. */
+export async function loadGlobalFallback(root: string): Promise<ILolaPixels> {
     const label = await readFile(storagePath(root, "sources/moon/pds/LDEM_128.LBL"), "utf8");
     const { parsePdsLunarLabel } = await import("./global-sources");
     const grid = parsePdsLunarLabel(label, 128),
