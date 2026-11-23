@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TileServiceBehavior } from "../tools/mcp/behavior";
+import { PublishJobs, type IPublishJobView } from "../tools/mcp/publish-jobs";
 import {
     defaultCopy,
     preparePublication,
@@ -14,7 +16,7 @@ import {
     type IPublishProgress,
     type IPublishRequest,
 } from "../tools/mcp/publish";
-import { DatasetError } from "../tools/mcp/registry";
+import { DatasetError, DatasetRegistry } from "../tools/mcp/registry";
 import { checkRelativePath, type ITilesetEntry } from "../tools/mcp/tileset";
 
 /** The entry tileset of the synthetic project: a sub-project and a GLB. */
@@ -335,5 +337,113 @@ describe("retried", () => {
             ),
         ).rejects.toThrow(/missing/u);
         expect(calls).toBe(1);
+    });
+});
+
+describe("publish tools", () => {
+    const BASE_URL = "http://127.0.0.1:8795";
+    /** Longest a test waits for a job to finish, polling `job_status`. */
+    const JOB_DEADLINE_MILLISECONDS = 10_000;
+    const JOB_POLL_MILLISECONDS = 10;
+
+    const behaviorWith = async (publications: PublishJobs): Promise<TileServiceBehavior> => {
+        const registry = await DatasetRegistry.open(join(base, "registry.json"));
+        await registry.putTileset(entry);
+        return new TileServiceBehavior({
+            registry,
+            baseUrl: BASE_URL,
+            slot: "tiles",
+            broker: "ws://127.0.0.1:3000",
+            builtins: [],
+            publications,
+        });
+    };
+    const call = async (behavior: TileServiceBehavior, name: string, args: Record<string, unknown>) => {
+        const result = await behavior.executeToolAsync("", name, args);
+        return { isError: result.isError, value: result.structuredContent as { job: IPublishJobView; error?: string } };
+    };
+    /** Poll `job_status` until the job is no longer running. */
+    const finished = async (behavior: TileServiceBehavior, jobId: string): Promise<IPublishJobView> => {
+        for (const deadline = Date.now() + JOB_DEADLINE_MILLISECONDS; Date.now() < deadline;) {
+            const { value } = await call(behavior, "job_status", { jobId });
+            if (value.job.status !== "running") return value.job;
+            await new Promise((accept) => setTimeout(accept, JOB_POLL_MILLISECONDS));
+        }
+        throw new Error(`job ${jobId} still running`);
+    };
+
+    it("starts a job, follows it to the folder written and its served URL, and sweeps a stale staging folder", async () => {
+        await mkdir(join(folder, "exports", `${PUBLISH_STAGING_PREFIX}stale`), { recursive: true });
+        const behavior = await behaviorWith(new PublishJobs());
+        const started = await call(behavior, "publish", { ...request() });
+        expect(started.isError).toBe(false);
+        expect(started.value.job).toMatchObject({ tileset: "nordx", path: "exports/v2-test" });
+        const job = await finished(behavior, started.value.job.id);
+        expect(job.status).toBe("completed");
+        expect(job.result).toMatchObject({
+            url: `${BASE_URL}/tilesets/nordx/exports/v2-test/`,
+            path: "exports/v2-test",
+            copied: 9,
+            generated: 2,
+        });
+        expect(job.progress).toMatchObject({ phase: "done", done: 11, total: 11 });
+        expect(await published()).toEqual(["v2-test"]);
+    });
+
+    it("refuses a request without starting a job", async () => {
+        const behavior = await behaviorWith(new PublishJobs());
+        const refused = await call(behavior, "publish", { ...request({ entrySha256: sha256("other") }) });
+        expect(refused.isError).toBe(true);
+        expect(refused.value.error).toMatch(/not the one read/u);
+        expect((await call(behavior, "publish", { ...request({ tileset: "none" }) })).value.error).toMatch(
+            /no tileset "none"/u,
+        );
+        expect((await call(behavior, "job_status", { jobId: "none" })).value.error).toMatch(/no publication job/u);
+        expect(await published()).toEqual([]);
+    });
+
+    it("refuses a second publication into the same folder, and cancels the first leaving nothing", async () => {
+        let release!: () => void;
+        const gate = new Promise<void>((accept) => (release = accept));
+        const publications = new PublishJobs({
+            copy: async (source, destination) => {
+                await gate;
+                await defaultCopy(source, destination);
+            },
+        });
+        const behavior = await behaviorWith(publications);
+        const first = await call(behavior, "publish", { ...request() });
+        const second = await call(behavior, "publish", { ...request({ name: "v2-other" }) });
+        expect(second.isError).toBe(true);
+        expect(second.value.error).toMatch(/is writing into exports/u);
+        const cancelled = await call(behavior, "cancel_job", { jobId: first.value.job.id });
+        expect(cancelled.value.job.id).toBe(first.value.job.id);
+        release();
+        expect((await publications.settled(first.value.job.id)).status).toBe("cancelled");
+        expect(await published()).toEqual([]);
+
+        const third = await call(behavior, "publish", { ...request({ name: "v2-third" }) });
+        expect((await finished(behavior, third.value.job.id)).status).toBe("completed");
+        expect(await published()).toEqual(["v2-third"]);
+    });
+
+    it("reports a failed job with its step and file, leaving nothing", async () => {
+        let release!: () => void;
+        const gate = new Promise<void>((accept) => (release = accept));
+        const publications = new PublishJobs({
+            copy: async (source, destination) => {
+                await gate;
+                await defaultCopy(source, destination);
+            },
+        });
+        const behavior = await behaviorWith(publications);
+        const started = await call(behavior, "publish", { ...request() });
+        // Gone before any copy is let through: whether it is missed when checked or when copied, the job fails.
+        await rm(join(folder, "contents", "models", "pit.glb"));
+        release();
+        const job = await finished(behavior, started.value.job.id);
+        expect(job.status).toBe("failed");
+        expect(job.error).toMatch(/copying contents\/models\/pit\.glb/u);
+        expect(await published()).toEqual([]);
     });
 });

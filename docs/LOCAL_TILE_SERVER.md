@@ -78,6 +78,23 @@ A project folder holding a 3D Tiles hierarchy, such as a GeoModels Studio projec
 
 The root must parse as a 3D Tiles tileset (`asset.version` and `root`). External tilesets it names that are missing or outside the folder give warnings, not refusals. Each `imagery` path must be a tile descriptor; a missing `minLOD` tile is a warning. Tilesets are kept in the same registry file, in a `tilesets` array beside `datasets`; a file without it opens unchanged.
 
+### Publications
+
+`publish` writes a publication, such as a GeoModels V2 package, into a registered tileset folder with Node, so a caller in a browser does not write tens of thousands of files one by one. The caller says what the publication is: files of a project to copy unchanged (`copy`), folders to copy whole (`folders`, the pyramid of a layer for instance) and the files it made itself (`files`, as text or base64). The service copies and writes them into a new folder `<into>/<name>`, by default `<project>/exports/<name>`, each at the same path as in the project.
+
+| Tool         | Arguments                                                                                                                                 | Result                                                                  |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `publish`    | `tileset`, `entrySha256`, `name`, optional `project` (default `""`), `entry` (default `tileset.json`), `into`, `copy`, `folders`, `files` | A job, at once; a refused request starts none and writes nothing        |
+| `job_status` | `jobId`                                                                                                                                   | Status, progress (phase, files done and in all, bytes), result or error |
+| `cancel_job` | `jobId`                                                                                                                                   | The job, cancelled when it was running; nothing is left of it           |
+
+- **Refusals.** Every path is relative and checked segment by segment (no `..`, `:` or empty segment), must stay inside the registered folder after links are resolved, and a destination may be named once. `entrySha256` is the SHA-256 of the entry file as the caller read it: a mismatch means the registered folder is not the one the caller publishes. The new folder must not exist, and only one publication at a time writes into a given folder.
+- **Whole or nothing.** Everything is written into `<into>/.publishing-<name>`, renamed to `<name>` as the last step. A failure or a cancel removes it; one left by a stopped process is removed by the next publication into the same folder. A file of `copy` missing at copy time fails the job; a folder of `folders` that does not exist is reported in `missing`.
+- **Speed.** Files are copied by a bounded pool (`PUBLISH_COPY_CONCURRENCY`), copy-on-write where the file system can, never over an existing file. A copy or write Windows refuses for a moment (`EBUSY`, `EPERM`, `EACCES`, an antivirus scanning a new file) is retried with a doubling wait. No hard links: a publication must not change when a project tile is later rewritten in place.
+- **Result.** The folder written (absolute and relative to the registered folder), its URL under `/tilesets/<id>/`, the files copied and written, bytes, time, the missing folders, and the written files this service does not serve by their extension (`unserved`). Jobs live in memory: a restarted service knows none.
+
+The constants are documented in `tools/mcp/publish.ts` and `tools/mcp/publish-jobs.ts`.
+
 ## Jezero CTX diagnostic
 
 [Rapport de diagnostic et de correction expérimentale](mars/jezero/Rapport_Jezero_CTX_diagnostic_correction.docx) : analyse de la discontinuité CTX, méthode de correction et limites de validation. La correction reste expérimentale et doit être comparée à la source avant intégration.

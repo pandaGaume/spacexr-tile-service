@@ -7,6 +7,7 @@ import { DirectTransport } from "@cyanmycelium/mcp-broker-provider";
 import { createBodyRouter } from "../tile-bodies";
 import { TileServiceBehavior, type IBuiltinSet } from "./behavior";
 import { checkPathSegment, createDatasetHandler, createTilesetHandler, DEFAULT_DATASETS_PATH } from "./http";
+import { PublishJobs } from "./publish-jobs";
 import { DatasetRegistry } from "./registry";
 import { DEFAULT_TILESETS_PATH } from "./tileset";
 
@@ -105,7 +106,9 @@ console.log(
 );
 for (const set of builtins) console.log(`[tiles] built-in ${set.id} from ${set.root}`);
 
+const publications = new PublishJobs();
 const behavior = new TileServiceBehavior({
+    publications,
     registry,
     baseUrl,
     slot: options.slot,
@@ -140,7 +143,9 @@ const publish = async (): Promise<void> => {
                             "descriptor URLs to hand to a renderer; register_dataset serves a new folder; " +
                             "describe_dataset scans one; list_tilesets and register_tileset do the same for 3D Tiles project " +
                             `folders, served unchanged under ${baseUrl}/${options.tilesets}/<id>/ (datasets under ` +
-                            `${baseUrl}/${options.datasets}/<id>/); server_info tells where everything lives.`,
+                            `${baseUrl}/${options.datasets}/<id>/); publish writes a publication into a registered ` +
+                            "tileset folder as a job, followed with job_status and stopped with cancel_job; " +
+                            "server_info tells where everything lives.",
                     }),
                 })
                 .withTransport(new DirectTransport(`${options.broker}/provider/${encodeURIComponent(options.slot)}`))
@@ -166,6 +171,8 @@ void publish();
 for (const signal of ["SIGINT", "SIGTERM"] as const)
     process.once(signal, () => {
         stopped = true;
+        // A publication stopped here removes its staging folder if it has the time; the next one sweeps it otherwise.
+        void publications.cancelAll();
         void current?.stop().catch(() => undefined);
         http.close();
         http.closeAllConnections();

@@ -9,6 +9,8 @@ import {
 } from "@cyanmycelium/mcp-core";
 import { DESCRIPTOR_ROLES, rewriteTiles, tileStatistics } from "./descriptor";
 import { DEFAULT_DATASETS_PATH, descriptorUrls } from "./http";
+import { DEFAULT_PUBLISH_ENTRY, DEFAULT_PUBLISH_INTO, type IPublishRequest } from "./publish";
+import { PublishJobs } from "./publish-jobs";
 import { checkId, DatasetError, inspectDataset, type DatasetRegistry, type IDatasetRequest } from "./registry";
 import {
     checkExternalTilesets,
@@ -17,6 +19,7 @@ import {
     DEFAULT_TILESETS_PATH,
     externalTilesetUris,
     inspectTileset,
+    tilesetFolderUrl,
     tilesetUrls,
     type ITilesetRequest,
 } from "./tileset";
@@ -40,6 +43,8 @@ export interface ITileServiceContext {
     datasetsPath?: string;
     /** URL path segment of the served tilesets, `tilesets` when absent. */
     tilesetsPath?: string;
+    /** The publications this process writes; a registry of its own when absent. */
+    publications?: PublishJobs;
 }
 
 const json = (value: Record<string, unknown>): McpToolResult => ({
@@ -65,10 +70,22 @@ const TILESET_ID_ARGUMENT = {
     description: 'Tileset id as it appears in URLs: lower case letters, digits, "-" or "_".',
 } as const;
 
+const JOB_ID_ARGUMENT = {
+    type: "object",
+    properties: { jobId: { type: "string", description: "Job id returned by publish." } },
+    required: ["jobId"],
+    additionalProperties: false,
+} as const;
+
+const RELATIVE_PATHS = (description: string) => ({ type: "array", items: { type: "string" }, description }) as const;
+
 /** The tools of the `tiles` slot: a registry of local tile folders served over HTTP by this process. */
 export class TileServiceBehavior extends McpBehaviorBase {
+    private readonly _publications: PublishJobs;
+
     constructor(private readonly _context: ITileServiceContext) {
         super({ domain: "spacexr", namespace: "tiles", name: "SpaceXR tiles" });
+        this._publications = _context.publications ?? new PublishJobs();
     }
 
     override getResources(): McpResource[] {
@@ -221,6 +238,88 @@ export class TileServiceBehavior extends McpBehaviorBase {
                 },
             },
             {
+                name: "publish",
+                description:
+                    "Write a publication (for instance a GeoModels V2 package) into a registered tileset folder, " +
+                    "copying files of a project of that folder with Node instead of the caller writing them one by " +
+                    "one. Returns at once with a job: follow it with job_status, stop it with cancel_job. The " +
+                    "publication is a new folder `<into>/<name>`: files of `copy` and folders of `folders` are " +
+                    "copied from the project at the same path, files of `files` are written as given. It is " +
+                    "written into a staging folder renamed last, so it exists whole or not at all. Every path must " +
+                    "stay inside the registered folder; `entrySha256` must be the SHA-256 of the entry file as the " +
+                    "caller read it, which proves the registered folder is the one being published. A refused " +
+                    "request starts no job and writes nothing.",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        tileset: TILESET_ID_ARGUMENT,
+                        project: {
+                            type: "string",
+                            description:
+                                'Folder of the published project, relative to the registered folder; "" (the ' +
+                                "default) for the registered folder itself.",
+                        },
+                        entry: {
+                            type: "string",
+                            description: `Entry tileset, relative to the project. Defaults to ${DEFAULT_PUBLISH_ENTRY}.`,
+                        },
+                        entrySha256: {
+                            type: "string",
+                            description: "SHA-256 of the entry file's bytes, 64 hexadecimal digits.",
+                        },
+                        into: {
+                            type: "string",
+                            description:
+                                "Folder that receives the publication, relative to the registered folder. " +
+                                `Defaults to <project>/${DEFAULT_PUBLISH_INTO}.`,
+                        },
+                        name: {
+                            type: "string",
+                            description:
+                                'Name of the new folder: letters, digits, ".", "-" or "_", starting with a letter ' +
+                                "or a digit. It must not exist.",
+                        },
+                        copy: RELATIVE_PATHS("Files copied unchanged, relative to the project."),
+                        folders: RELATIVE_PATHS(
+                            "Folders copied whole with everything below, relative to the project (the pyramid of " +
+                                "a layer, say). A folder that does not exist is reported in `missing`.",
+                        ),
+                        files: {
+                            type: "array",
+                            description: "Files the caller made, written at their path in the publication.",
+                            items: {
+                                type: "object",
+                                properties: {
+                                    path: { type: "string", description: "Path in the publication." },
+                                    text: { type: "string", description: "Content as text, written in UTF-8." },
+                                    base64: { type: "string", description: "Content as bytes, in base64." },
+                                },
+                                required: ["path"],
+                                additionalProperties: false,
+                            },
+                        },
+                    },
+                    required: ["tileset", "entrySha256", "name"],
+                    additionalProperties: false,
+                },
+            },
+            {
+                name: "job_status",
+                description:
+                    "Where a publication job stands: status (running, completed, failed, cancelled), progress " +
+                    "(phase, files done and in all, bytes), and once completed the folder written, its served URL, " +
+                    "the counts, the folders that were missing and the files this service does not serve by their " +
+                    "extension; once failed, the step and the file.",
+                inputSchema: JOB_ID_ARGUMENT,
+            },
+            {
+                name: "cancel_job",
+                description:
+                    "Stop a running publication job: its staging folder is removed and nothing is left. A " +
+                    "finished job is answered as it is.",
+                inputSchema: JOB_ID_ARGUMENT,
+            },
+            {
                 name: "server_info",
                 description:
                     "Where this tile service runs: the HTTP base URL tiles are served from, the broker slot and broker " +
@@ -354,6 +453,19 @@ export class TileServiceBehavior extends McpBehaviorBase {
                         throw new DatasetError(`no tileset "${id}" to unregister: call list_tilesets for the ids`);
                     return json({ id, unregistered: true });
                 }
+                case "publish": {
+                    const id = checkId(args.tileset, "tileset");
+                    const entry = registry.getTileset(id);
+                    if (!entry) throw new DatasetError(`no tileset "${id}": call list_tilesets for the ids`);
+                    const job = await this._publications.start(entry, args as unknown as IPublishRequest, (path) =>
+                        tilesetFolderUrl(entry, baseUrl, path, tilesetsPath),
+                    );
+                    return json({ job });
+                }
+                case "job_status":
+                    return json({ job: this._publications.status(args.jobId) });
+                case "cancel_job":
+                    return json({ job: this._publications.cancel(args.jobId) });
                 case "server_info":
                     return json({
                         baseUrl,
@@ -375,7 +487,8 @@ export class TileServiceBehavior extends McpBehaviorBase {
                 default:
                     return failure(
                         `unknown tool ${name}: call list_datasets, register_dataset, describe_dataset, unregister_dataset, ` +
-                            "list_tilesets, register_tileset, describe_tileset, unregister_tileset or server_info",
+                            "list_tilesets, register_tileset, describe_tileset, unregister_tileset, publish, " +
+                            "job_status, cancel_job or server_info",
                     );
             }
         } catch (error) {

@@ -227,6 +227,20 @@ function urlPath(path: string): string {
     return path.split("/").map(encodeURIComponent).join("/");
 }
 
+/**
+ * The URL a folder of a tileset is served at, `relative` to its registered folder with forward slashes, ending with a
+ * slash so that relative URIs resolve inside it.
+ */
+export function tilesetFolderUrl(
+    entry: ITilesetEntry,
+    base: string,
+    relative: string,
+    path: string = DEFAULT_TILESETS_PATH,
+): string {
+    const inner = relative === "" ? "" : `${urlPath(relative)}/`;
+    return `${base}/${path}/${entry.id}/${inner}`;
+}
+
 /** URL path segment under which tilesets are served unless the process is launched with another one. */
 export const DEFAULT_TILESETS_PATH = "tilesets";
 
