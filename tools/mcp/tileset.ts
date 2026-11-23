@@ -52,10 +52,11 @@ export function isInside(folder: string, file: string): boolean {
 }
 
 /**
- * Check a path given relative to the tileset folder: relative, inside the folder, a .json file. Returns it with
- * forward slashes and without a leading `./`.
+ * Check a path given relative to the tileset folder: relative, inside the folder, each part a plain name (no "..",
+ * no empty part, no ":" that Windows reads as a drive or a stream), and a file of `extension` unless it is null.
+ * Returns it with forward slashes and without a leading `./`.
  */
-export function checkRelativePath(path: unknown, field: string): string {
+export function checkRelativePath(path: unknown, field: string, extension: string | null = ".json"): string {
     if (typeof path !== "string" || path.trim() === "")
         throw new DatasetError(
             `\`${field}\` must be a path relative to the folder, for instance "${DEFAULT_TILESET_ROOT}"`,
@@ -70,8 +71,10 @@ export function checkRelativePath(path: unknown, field: string): string {
         throw new DatasetError(
             `\`${field}\` is "${path}": it must stay inside the folder, without ".." or empty parts`,
         );
-    if (!normal.toLowerCase().endsWith(".json"))
-        throw new DatasetError(`\`${field}\` is "${path}": it must name a .json file`);
+    if (normal.includes(":") || normal.includes("\u0000"))
+        throw new DatasetError(`\`${field}\` is "${path}": a part of it holds ":" or a null character`);
+    if (extension !== null && !normal.toLowerCase().endsWith(extension))
+        throw new DatasetError(`\`${field}\` is "${path}": it must name a ${extension} file`);
     return normal;
 }
 
