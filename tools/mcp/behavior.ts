@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { checkProjectFolder, listFolders, savedTilesetId } from "./folders";
 import {
     McpBehaviorBase,
     type McpResource,
@@ -164,6 +165,36 @@ export class TileServiceBehavior extends McpBehaviorBase {
                     type: "object",
                     properties: { id: ID_ARGUMENT },
                     required: ["id"],
+                    additionalProperties: false,
+                },
+            },
+            {
+                name: "list_folders",
+                description:
+                    "List the folders of this machine, for a caller that cannot see its disk (a page in a browser) to " +
+                    "choose where to save a publication: with no path, the roots (the drives on Windows); with an " +
+                    "absolute path, the folders in it. Hidden and system folders are left out. Returns the path, its " +
+                    "parent, its folders and the home folder.",
+                inputSchema: {
+                    type: "object",
+                    properties: { path: { type: "string", description: "Absolute path of the folder to list; the roots without it." } },
+                    additionalProperties: false,
+                },
+            },
+            {
+                name: "register_project",
+                description:
+                    "Serve the folder of a GeoModels Studio project, chosen by the caller (list_folders), once it is " +
+                    "checked to be that project: its .geomodel/settings.json (or .geomodels/) must name projectId. Its " +
+                    "id is its name followed by the start of the project id. Publications then copy from it (publish).",
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        folder: { type: "string", description: "Absolute path of the folder of the project." },
+                        projectId: { type: "string", description: "The id of the project, as its settings write it." },
+                        title: { type: "string", description: "Human-readable name. Defaults to the folder name." },
+                    },
+                    required: ["folder", "projectId"],
                     additionalProperties: false,
                 },
             },
@@ -394,6 +425,22 @@ export class TileServiceBehavior extends McpBehaviorBase {
                         throw new DatasetError(`no dataset "${id}" to unregister: call list_datasets for the ids`);
                     return json({ id, unregistered: true });
                 }
+                case "list_folders":
+                    return json({ ...(await listFolders(typeof args.path === "string" && args.path ? args.path : undefined)) });
+                case "register_project": {
+                    const { folder, projectId } = await checkProjectFolder(args.folder, args.projectId);
+                    const name = basename(folder);
+                    const root = (await readFile(join(folder, "tileset.json")).then(() => true, () => false)) ? "tileset.json" : "tiles/3d/tileset.json";
+                    const { entry, warnings } = await inspectTileset({
+                        id: savedTilesetId(`${name}-${projectId.slice(0, 8)}`),
+                        title: typeof args.title === "string" && args.title ? args.title : name,
+                        folder,
+                        root,
+                    } as ITilesetRequest);
+                    const replaced = registry.getTileset(entry.id) !== undefined;
+                    await registry.putTileset(entry);
+                    return json({ id: entry.id, title: entry.title, folder: entry.folder, replaced, ...tilesetUrls(entry, baseUrl, tilesetsPath), folderUrl: tilesetFolderUrl(entry, baseUrl, "", tilesetsPath), warnings });
+                }
                 case "list_tilesets":
                     return json({
                         tilesets: registry.listTilesets().map((entry) => ({
@@ -457,9 +504,15 @@ export class TileServiceBehavior extends McpBehaviorBase {
                     const id = checkId(args.tileset, "tileset");
                     const entry = registry.getTileset(id);
                     if (!entry) throw new DatasetError(`no tileset "${id}": call list_tilesets for the ids`);
-                    const job = await this._publications.start(entry, args as unknown as IPublishRequest, (path) =>
-                        tilesetFolderUrl(entry, baseUrl, path, tilesetsPath),
-                    );
+                    const request = args as unknown as IPublishRequest;
+                    const job = await this._publications.start(entry, request, async (path, written) => {
+                        if (request.destination === undefined) return tilesetFolderUrl(entry, baseUrl, path, tilesetsPath);
+                        // Saved outside the registered folder: the publication is served on its own, under its name.
+                        const name = basename(written);
+                        const saved = await inspectTileset({ id: savedTilesetId(name), title: name, folder: written, root: request.entry ?? "tileset.json" } as ITilesetRequest);
+                        await registry.putTileset(saved.entry);
+                        return tilesetFolderUrl(saved.entry, baseUrl, "", tilesetsPath);
+                    });
                     return json({ job });
                 }
                 case "job_status":

@@ -62,12 +62,13 @@ export class PublishJobs {
     /**
      * Check a request against the registered folder and start writing it. A refused request throws a
      * {@link DatasetError} and starts nothing; so does a publication into a folder another job is writing into.
-     * `url` gives the URL of a folder relative to the registered folder.
+     * `url` gives the URL of the folder written, from its path and its absolute folder: it may serve it first (a
+     * publication saved outside the registered folder).
      */
     async start(
         entry: ITilesetEntry,
         request: IPublishRequest,
-        url: (relative: string) => string,
+        url: (relative: string, folder: string) => string | Promise<string>,
     ): Promise<IPublishJobView> {
         const plan = await preparePublication(entry, request);
         const into = samePath(plan.into);
@@ -108,7 +109,7 @@ export class PublishJobs {
                     signal: controller.signal,
                     progress,
                 });
-                view.result = { ...result, url: url(result.path) };
+                view.result = { ...result, url: await url(result.path, result.folder) };
                 view.status = "completed";
             } catch (error) {
                 view.status = controller.signal.aborted ? "cancelled" : "failed";

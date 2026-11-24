@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { DatasetError } from "./registry";
 import { checkRelativePath, isInside, TILESET_CONTENT_TYPES, type ITilesetEntry } from "./tileset";
 
@@ -65,6 +65,11 @@ export interface IPublishRequest {
     entrySha256: string;
     /** Folder that receives the publication, relative to the registered folder; `<project>/exports` when absent. */
     into?: string;
+    /**
+     * Absolute folder of this machine that receives the publication instead, outside the registered folder ("save
+     * as"): it must exist. The publication is served on its own once written. Not with `into`.
+     */
+    destination?: string;
     /** Name of the new folder; it must not exist. */
     name: string;
     /** Files copied unchanged, relative to the project; each lands at the same path in the publication. */
@@ -97,6 +102,8 @@ export interface IPublicationPlan {
     path: string;
     /** The folder that receives it, its final folder, and the staging folder it is written in first. */
     into: string;
+    /** Saved into a folder the caller chose (`destination`): it may lie outside the registered folder, its sources not. */
+    saveAs?: boolean;
     target: string;
     staging: string;
     copies: ICopyItem[];
@@ -189,13 +196,23 @@ export async function preparePublication(entry: ITilesetEntry, request: IPublish
     });
     const project = checkFolderPath(request.project, "project");
     const projectFolder = resolve(folder, project);
-    const intoPath =
-        request.into === undefined
-            ? joinRelative(project, DEFAULT_PUBLISH_INTO)
-            : checkFolderPath(request.into, "into");
-    const into = resolve(folder, intoPath);
-    if (!isInside(realFolder, await realAncestor(into)))
-        throw new DatasetError(`\`into\` "${intoPath}" leads out of the registered folder ${folder}`);
+    if (request.destination !== undefined && request.into !== undefined)
+        throw new DatasetError("give either `into` (inside the registered folder) or `destination` (an absolute folder), not both");
+    let intoPath: string, into: string;
+    if (request.destination !== undefined) {
+        // Saved as: a folder of the machine the caller chose, outside the registered folder or not.
+        if (typeof request.destination !== "string" || !isAbsolute(request.destination))
+            throw new DatasetError("`destination` must be the absolute path of an existing folder");
+        into = resolve(request.destination);
+        if (!(await stat(into).then((info) => info.isDirectory(), () => false)))
+            throw new DatasetError(`\`destination\` ${into} is not an existing folder`);
+        intoPath = into.split(sep).join("/");
+    } else {
+        intoPath = request.into === undefined ? joinRelative(project, DEFAULT_PUBLISH_INTO) : checkFolderPath(request.into, "into");
+        into = resolve(folder, intoPath);
+        if (!isInside(realFolder, await realAncestor(into)))
+            throw new DatasetError(`\`into\` "${intoPath}" leads out of the registered folder ${folder}`);
+    }
 
     if (typeof request.name !== "string" || !PUBLICATION_NAME.test(request.name))
         throw new DatasetError(
@@ -266,6 +283,7 @@ export async function preparePublication(entry: ITilesetEntry, request: IPublish
         realFolder,
         path: joinRelative(intoPath, request.name),
         into,
+        ...(request.destination !== undefined ? { saveAs: true } : {}),
         target,
         staging: join(into, `${PUBLISH_STAGING_PREFIX}${request.name}`),
         copies,
@@ -412,7 +430,7 @@ export async function writePublication(plan: IPublicationPlan, options: IWriteOp
     progress.total = copies.length + plan.files.length;
 
     await mkdir(plan.into, { recursive: true });
-    if (!isInside(plan.realFolder, await realpath(plan.into)))
+    if (!plan.saveAs && !isInside(plan.realFolder, await realpath(plan.into)))
         throw new Error(`${plan.into} leads out of the registered folder`);
     await mkdir(plan.staging);
     try {
