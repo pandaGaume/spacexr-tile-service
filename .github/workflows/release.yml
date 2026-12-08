@@ -46,7 +46,7 @@ jobs:
           npm ci
 
       - name: Test
-        run: npx vitest run
+        run: npm test
 
       - name: Build the bundle
         run: node tools/mcp/package/build.mjs
