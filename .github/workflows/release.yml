@@ -37,10 +37,10 @@ jobs:
       # organisation, given to this step alone so that it never replaces trusted publishing.
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.SPACEXR_NPM_READ_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.SPACEXR_NPM_READ_TOKEN_CI }}
         run: |
           if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::The secret SPACEXR_NPM_READ_TOKEN, a read-only npm token of the @spacexr organisation, is missing."
+            echo "::error::The secret SPACEXR_NPM_READ_TOKEN_CI, a read-only npm token of the @spacexr organisation, is missing."
             exit 1
           fi
           npm ci
@@ -75,7 +75,7 @@ jobs:
           # npm refuses provenance from a private repository, and the attestation would enter a public transparency
           # log, so provenance is turned off.
           NPM_CONFIG_PROVENANCE: "false"
-          NPM_READ_TOKEN: ${{ secrets.SPACEXR_NPM_READ_TOKEN }}
+          NPM_READ_TOKEN: ${{ secrets.SPACEXR_NPM_READ_TOKEN_CI }}
         run: |
           name="$(node -p "require('./tools/mcp/package/package.json').name")"
           version="$(node -p "require('./tools/mcp/package/package.json').version")"
