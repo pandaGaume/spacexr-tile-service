@@ -32,9 +32,12 @@
     "admin:build": "node scripts/build.mjs",
     "lunar": "tsx tools/lunar/main.ts",
     "mars": "tsx tools/mars/main.ts",
-    "tiles:serve": "tsx tools/tile-server.ts serve"
+    "tiles:serve": "tsx tools/tile-server.ts serve",
+    "tiles:mcp": "tsx tools/mcp/main.ts"
   },
   "dependencies": {
+    "@cyanmycelium/mcp-broker-provider": "0.5.0",
+    "@cyanmycelium/mcp-core": "1.6.0",
     "@gltf-transform/core": "4.5.1",
     "@gltf-transform/functions": "4.5.1",
     "@sinclair/typebox": "0.34.52",
