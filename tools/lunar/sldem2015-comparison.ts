@@ -1,7 +1,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import sharp from "sharp";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
 import { cubeTileDirection } from "@spacexr/tiles/cube";
 import { ReferenceSurface } from "@spacexr/tiles/surface";
 import { assertValidTileAddress, type ITileAddress } from "@spacexr/tiles/addressing";

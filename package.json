@@ -44,9 +44,8 @@
     "@spacexr/3d-tiles-core": "file:../3d-tiles-core/node/packages/core",
     "@spacexr/3d-tiles-runtime": "file:../3d-tiles-core/node/packages/runtime",
     "@spacexr/celestial-core": "file:../celestial-core",
-    "@spacexr/dem": "file:../terrain-core/packages/dem",
     "@spacexr/geodesy": "0.4.0",
-    "@spacexr/raster": "file:../terrain-core/packages/raster",
+    "@spacexr/terrain-core": "file:../terrain-core/packages/terrain-core",
     "@spacexr/tiles": "file:../spacexr-tiling/packages/tiles",
     "aws4fetch": "1.0.20",
     "geotiff": "3.0.5",
@@ -78,7 +77,6 @@
     "quantia": "$quantia",
     "@spacexr/geodesy": "$@spacexr/geodesy",
     "@spacexr/3d-tiles-core": "$@spacexr/3d-tiles-core",
-    "@spacexr/tiles": "$@spacexr/tiles",
-    "@spacexr/raster": "$@spacexr/raster"
+    "@spacexr/tiles": "$@spacexr/tiles"
   }
 }

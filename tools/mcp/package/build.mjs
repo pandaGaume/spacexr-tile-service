@@ -22,11 +22,6 @@ await build({
     target: "node20",
     format: "esm",
     external,
-    // @spacexr/dem and @spacexr/raster were merged into @spacexr/terrain-core; the service still names the old packages.
-    alias: {
-        "@spacexr/dem": resolve(here, "../../../../terrain-core/packages/terrain-core/src/dem/index.ts"),
-        "@spacexr/raster": resolve(here, "../../../../terrain-core/packages/terrain-core/src/raster/index.ts"),
-    },
     banner: {
         js: [
             "#!/usr/bin/env node",

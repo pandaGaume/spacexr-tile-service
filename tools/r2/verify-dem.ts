@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
-import { terrariumHeight } from "@spacexr/dem";
+import { terrariumHeight } from "@spacexr/terrain-core/dem";
 import type { IPublicationReceipt } from "./common";
 
 /** Verify the real generated PNGs against Float32 heights, then check every shared edge. */

@@ -2,7 +2,7 @@ import { copyFile, mkdir, link, readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import sharp from "sharp";
 import { fromFile } from "geotiff";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
 import { cubeTileDirection, cubeTileNeighbor, CubeFace } from "@spacexr/tiles/cube";
 import { ReferenceSurface } from "@spacexr/tiles/surface";
 import { TileNeighbor, type ITileAddress } from "@spacexr/tiles/addressing";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHeightGrid, encodeTerrariumGrid, terrariumHeight } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid, terrariumHeight } from "@spacexr/terrain-core/dem";
 import { elevationGrid, sampleElevationMetres, validateElevationRaster } from "../tools/r2/lunar-dem";
 
 describe("numeric lunar DEM processing", () => {
