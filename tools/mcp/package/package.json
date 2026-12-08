@@ -1,0 +1,26 @@
+{
+    "name": "@spacexr/tile-service-mcp",
+    "version": "0.1.0",
+    "description": "SpaceXR tile service as an MCP provider: serves project folders over HTTP, lists the imagery datasets and writes the tile publications.",
+    "license": "UNLICENSED",
+    "type": "module",
+    "bin": {
+        "spacexr-tile-service-mcp": "dist/main.mjs"
+    },
+    "files": [
+        "dist"
+    ],
+    "engines": {
+        "node": ">=20"
+    },
+    "publishConfig": {
+        "access": "restricted"
+    },
+    "scripts": {
+        "build": "node build.mjs",
+        "prepublishOnly": "node build.mjs"
+    },
+    "dependencies": {
+        "sharp": "0.35.5"
+    }
+}
