@@ -3,7 +3,7 @@ import { readFile, readdir, stat, unlink, writeFile, mkdir } from "node:fs/promi
 import { dirname, relative, resolve, sep } from "node:path";
 import sharp from "sharp";
 import { fromFile } from "geotiff";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
 import { cubeFaceCoordinates, cubeFaceDirection, type CubeFace } from "@spacexr/tiles/cube";
 import { loadMolaRadius16, MOLA_MAX_LOD } from "./global-mola";
 

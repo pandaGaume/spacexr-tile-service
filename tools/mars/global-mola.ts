@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import sharp from "sharp";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
 import { cubeTileDirection, type ITileAddress } from "@spacexr/tiles";
 
 const SIZE = 256;

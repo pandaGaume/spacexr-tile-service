@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import {createHeightGrid,encodeTerrariumGrid} from "@spacexr/dem";
+import {createHeightGrid,encodeTerrariumGrid} from "@spacexr/terrain-core/dem";
 import {tileCount} from "@spacexr/tiles/addressing";
 import {encodeFloat32Dem,vertexAtDegrees,addressesInRange,validateManifest,type IGeographicTileAddress} from "@spacexr-service/tile2d-core";
 import {sha256,type ITile2DManifest,type IBodyReference,type IAvailabilityRange} from "@spacexr-service/shared";
