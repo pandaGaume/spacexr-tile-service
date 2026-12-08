@@ -1,0 +1,101 @@
+name: release
+
+# Publishes @spacexr/tile-service-mcp (tools/mcp/package), the MCP tile service bundled in one file, as a private
+# package of the @spacexr npm organisation, then creates the GitHub release. Triggered by a tag
+# tile-service-mcp-v<version>, where <version> is the version of tools/mcp/package/package.json.
+
+on:
+  push:
+    tags: ["tile-service-mcp-v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+          registry-url: https://registry.npmjs.org
+          cache: npm
+
+      - name: Upgrade npm for trusted publishing
+        run: npm install -g npm@^11
+
+      - name: Check that the tag names the version of the package
+        run: |
+          version="$(node -p "require('./tools/mcp/package/package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "tile-service-mcp-v${version}" ]; then
+            echo "::error::The tag ${GITHUB_REF_NAME} does not match tools/mcp/package/package.json (${version})."
+            exit 1
+          fi
+
+      # @spacexr/terrain-core is a private package: installing it needs a read-only npm token of the @spacexr
+      # organisation, given to this step alone so that it never replaces trusted publishing.
+      - name: Install
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.SPACEXR_NPM_READ_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "::error::The secret SPACEXR_NPM_READ_TOKEN, a read-only npm token of the @spacexr organisation, is missing."
+            exit 1
+          fi
+          npm ci
+
+      - name: Test
+        run: npx vitest run
+
+      - name: Build the bundle
+        run: node tools/mcp/package/build.mjs
+
+      - name: Check that the bundle starts
+        run: |
+          node tools/mcp/package/dist/main.mjs --slot release-check --broker ws://127.0.0.1:9 --port 8899 \
+            --registry "${RUNNER_TEMP}/datasets.json" > "${RUNNER_TEMP}/service.log" 2>&1 &
+          service=$!
+          for attempt in $(seq 1 20); do
+            if curl -s -o /dev/null http://127.0.0.1:8899/; then break; fi
+            sleep 1
+          done
+          status="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8899/ || true)"
+          kill "${service}" || true
+          cat "${RUNNER_TEMP}/service.log"
+          if [ "${status}" = "000" ]; then
+            echo "::error::The bundled service did not answer over HTTP."
+            exit 1
+          fi
+
+      # The first version of the package was published by hand; trusted publishing is configured for it on npm.
+      # A version already on npm is skipped, and the GitHub release is still created.
+      - name: Publish the version if it is not on npm yet
+        env:
+          # npm refuses provenance from a private repository, and the attestation would enter a public transparency
+          # log, so provenance is turned off.
+          NPM_CONFIG_PROVENANCE: "false"
+          NPM_READ_TOKEN: ${{ secrets.SPACEXR_NPM_READ_TOKEN }}
+        run: |
+          name="$(node -p "require('./tools/mcp/package/package.json').name")"
+          version="$(node -p "require('./tools/mcp/package/package.json').version")"
+          if NODE_AUTH_TOKEN="${NPM_READ_TOKEN}" npm view "${name}@${version}" version > /dev/null 2>&1; then
+            echo "${name}@${version} is already on npm; nothing to publish."
+          else
+            npm publish ./tools/mcp/package --access restricted
+          fi
+
+      - name: Dump npm debug logs on failure
+        if: failure()
+        run: |
+          npm --version
+          npm config list
+          for f in "$HOME"/.npm/_logs/*.log; do
+            [ -f "$f" ] || continue
+            echo "----- $f -----"
+            cat "$f"
+          done
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
