@@ -1,0 +1,24 @@
+{
+    "name": "@spacexr/tile-bake",
+    "version": "0.1.0",
+    "description": "Bakes a vector file or a GeoTIFF into a Web Mercator pyramid of transparent tiles: reading, reprojection and painting, for a page or a Node service that brings its canvas, its encoder and its files.",
+    "license": "UNLICENSED",
+    "author": "Guillaume Pelletier (SpaceXR)",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts"
+    },
+    "publishConfig": {
+        "access": "restricted"
+    },
+    "scripts": {
+        "build": "node build.mjs"
+    },
+    "dependencies": {
+        "@spacexr/geodesy": "*",
+        "@spacexr/terrain-core": "*",
+        "@spacexr/tiles": "*",
+        "geotiff": "*"
+    }
+}

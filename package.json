@@ -40,6 +40,7 @@
     "@cyanmycelium/mcp-core": "1.6.0",
     "@gltf-transform/core": "4.5.1",
     "@gltf-transform/functions": "4.5.1",
+    "@napi-rs/canvas": "1.2.1",
     "@sinclair/typebox": "0.34.52",
     "@spacexr/3d-tiles-core": "0.1.0",
     "@spacexr/3d-tiles-runtime": "0.1.0",

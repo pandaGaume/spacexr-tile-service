@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { McpServerBuilder, type IMcpServer } from "@cyanmycelium/mcp-core";
 import { DirectTransport } from "@cyanmycelium/mcp-broker-provider";
 import { createBodyRouter } from "../tile-bodies";
+import { BakeJobs } from "./bake-jobs";
 import { TileServiceBehavior, type IBuiltinSet } from "./behavior";
 import { checkPathSegment, createDatasetHandler, createTilesetHandler, DEFAULT_DATASETS_PATH } from "./http";
 import { PublishJobs } from "./publish-jobs";
@@ -107,8 +108,10 @@ console.log(
 for (const set of builtins) console.log(`[tiles] built-in ${set.id} from ${set.root}`);
 
 const publications = new PublishJobs();
+const bakes = new BakeJobs();
 const behavior = new TileServiceBehavior({
     publications,
+    bakes,
     registry,
     baseUrl,
     slot: options.slot,
@@ -144,7 +147,8 @@ const publish = async (): Promise<void> => {
                             "describe_dataset scans one; list_tilesets and register_tileset do the same for 3D Tiles project " +
                             `folders, served unchanged under ${baseUrl}/${options.tilesets}/<id>/ (datasets under ` +
                             `${baseUrl}/${options.datasets}/<id>/); publish writes a publication into a registered ` +
-                            "tileset folder as a job, followed with job_status and stopped with cancel_job; " +
+                            "tileset folder and bake_layer bakes a vector or a GeoTIFF into tiles, both as a job, followed with " +
+                            "job_status and stopped with cancel_job; " +
                             "server_info tells where everything lives.",
                     }),
                 })
@@ -173,6 +177,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
         stopped = true;
         // A publication stopped here removes its staging folder if it has the time; the next one sweeps it otherwise.
         void publications.cancelAll();
+        void bakes.cancelAll();
         void current?.stop().catch(() => undefined);
         http.close();
         http.closeAllConnections();

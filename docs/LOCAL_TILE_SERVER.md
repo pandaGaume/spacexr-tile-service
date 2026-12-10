@@ -95,6 +95,25 @@ The root must parse as a 3D Tiles tileset (`asset.version` and `root`). External
 
 The constants are documented in `tools/mcp/publish.ts` and `tools/mcp/publish-jobs.ts`.
 
+### Baked layers
+
+`bake_layer` turns a vector file or a GeoTIFF of a project into a layer laid over the imagery of the Earth: transparent PNG tiles of 256 pixels, `contents/tiles/<id>/{z}/{x}/{y}.png`, and their `imagery.json` (`spacexr-web-mercator/1`). The reading, the reprojection and the painting are those of `packages/tile-bake` (`@spacexr/tile-bake`), which GeoModels Studio also runs in the browser for small layers; only the canvas differs, `@napi-rs/canvas` (Skia) here.
+
+| Tool         | Arguments                                                                                                                     | Result                                                                                                      |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `bake_layer` | `tileset`, `id`, `source`, `finest`, `attribution`, optional `project` (default `""`), `style`, `filter`, `extras`, `witness` | A job, at once; a refused request starts none and writes nothing                                            |
+| `job_status` | `jobId`                                                                                                                       | Status, progress (phase, tiles done and in all), then bounds, levels, tiles written and empty, or the error |
+| `cancel_job` | `jobId`                                                                                                                       | The job, cancelled when it was running; the last bake of the layer stays as it was                          |
+
+- **Source.** `{ kind: "vector", path, crs, layer, companions }` for a `.shp`, `.gpkg` or `.geojson`, `{ kind: "raster", path, crs, noData }` for a GeoTIFF, paths relative to the project. `crs` is an EPSG code or the text of a `.prj`; without it the file is read as longitude and latitude, and the system a file names itself is not looked up. Name the `.dbf` and `.cpg` of a shapefile in `companions`: without them its features have no attribute.
+- **One layer, one source, one paint.** Layers are never mixed: the renderer lays them over each other.
+- **Levels.** From the first level where the extent is worth a tile down to `finest`; a raster stops at the level of its own pixels. A tile that shows nothing is not written.
+- **Whole or nothing.** Tiles are written into `contents/tiles/.baking-<id>`, `imagery.json` last, then the folder takes the place of the last bake. A failure or a cancel removes it and leaves the last bake. A second bake of a layer being baked is refused; bakes of other layers wait for their turn, one at a time.
+- **Right folder.** Paths are checked as for `publish`. `witness` names a file the caller has just written in the project, with its SHA-256: a copy of a project has the same ids, and this file tells them apart.
+- **Speed.** Worker threads share the tiles, at most `BAKE_MAX_WORKERS` of them. The surficial geology of Bergby (319 polygons, levels 6 to 17, 47,284 tiles visited, 37,216 written) takes 30 to 40 s on 16 cores.
+
+The constants are documented in `tools/mcp/bake.ts` and `tools/mcp/bake-request.ts`.
+
 ## Jezero CTX diagnostic
 
 [Rapport de diagnostic et de correction expérimentale](mars/jezero/Rapport_Jezero_CTX_diagnostic_correction.docx) : analyse de la discontinuité CTX, méthode de correction et limites de validation. La correction reste expérimentale et doit être comparée à la source avant intégration.

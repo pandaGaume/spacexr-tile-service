@@ -14,9 +14,14 @@ const external = [
     "utf-8-validate",
 ];
 
+// The bake worker is a file of its own beside the service, which starts it by its name.
 await build({
-    entryPoints: [resolve(here, "../main.ts")],
-    outfile: resolve(here, "dist/main.mjs"),
+    entryPoints: [
+        { in: resolve(here, "../main.ts"), out: "main" },
+        { in: resolve(here, "../bake-worker.ts"), out: "bake-worker" },
+    ],
+    outdir: resolve(here, "dist"),
+    outExtension: { ".js": ".mjs" },
     bundle: true,
     platform: "node",
     target: "node20",
