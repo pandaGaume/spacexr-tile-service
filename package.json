@@ -45,7 +45,7 @@
     "@spacexr/3d-tiles-core": "0.1.0",
     "@spacexr/3d-tiles-runtime": "0.1.0",
     "@spacexr/celestial-core": "0.1.0",
-    "@spacexr/geodesy": "0.4.0",
+    "@spacexr/geodesy": "0.6.0",
     "@spacexr/quantia": "0.1.1",
     "@spacexr/terrain-core": "0.1.0",
     "@spacexr/tiles": "0.1.0",
