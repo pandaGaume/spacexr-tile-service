@@ -1,7 +1,7 @@
 {
     "name": "@spacexr/tile-service-mcp",
-    "version": "0.1.3",
-    "description": "SpaceXR tile service as an MCP provider: serves project folders over HTTP, lists the imagery datasets and writes the tile publications.",
+    "version": "0.2.0",
+    "description": "SpaceXR tile service as an MCP provider: serves project folders over HTTP, lists the imagery datasets, bakes the draped layers and writes the tile publications.",
     "license": "UNLICENSED",
     "type": "module",
     "bin": {
@@ -21,6 +21,7 @@
         "prepublishOnly": "node build.mjs"
     },
     "dependencies": {
+        "@napi-rs/canvas": "1.2.1",
         "sharp": "0.35.5"
     }
 }

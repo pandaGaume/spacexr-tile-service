@@ -11,6 +11,8 @@ import {
 import { DESCRIPTOR_ROLES, rewriteTiles, tileStatistics } from "./descriptor";
 import { DEFAULT_DATASETS_PATH, descriptorUrls } from "./http";
 import { DEFAULT_PUBLISH_ENTRY, DEFAULT_PUBLISH_INTO, type IPublishRequest } from "./publish";
+import { BakeJobs } from "./bake-jobs";
+import type { IBakeRequest } from "./bake-request";
 import { PublishJobs } from "./publish-jobs";
 import { checkId, DatasetError, inspectDataset, type DatasetRegistry, type IDatasetRequest } from "./registry";
 import {
@@ -46,6 +48,8 @@ export interface ITileServiceContext {
     tilesetsPath?: string;
     /** The publications this process writes; a registry of its own when absent. */
     publications?: PublishJobs;
+    /** The layers this process bakes; a registry of its own when absent. */
+    bakes?: BakeJobs;
 }
 
 const json = (value: Record<string, unknown>): McpToolResult => ({
@@ -73,20 +77,86 @@ const TILESET_ID_ARGUMENT = {
 
 const JOB_ID_ARGUMENT = {
     type: "object",
-    properties: { jobId: { type: "string", description: "Job id returned by publish." } },
+    properties: { jobId: { type: "string", description: "Job id returned by publish or bake_layer." } },
     required: ["jobId"],
     additionalProperties: false,
 } as const;
 
 const RELATIVE_PATHS = (description: string) => ({ type: "array", items: { type: "string" }, description }) as const;
 
+const BAKE_ARGUMENTS = {
+    type: "object",
+    properties: {
+        tileset: TILESET_ID_ARGUMENT,
+        project: {
+            type: "string",
+            description: 'Folder of the project in the registered folder; "" (default) for the folder itself.',
+        },
+        id: { type: "string", description: "Id of the layer: the name of its folder." },
+        source: {
+            type: "object",
+            description: "The file to bake, its paths relative to the project.",
+            properties: {
+                kind: { type: "string", enum: ["vector", "raster"] },
+                path: { type: "string" },
+                crs: {
+                    type: "string",
+                    description:
+                        "Reference system of the file: an EPSG code (EPSG:3006) or the text of its .prj. Without it the " +
+                        "file is read as longitude and latitude; the system a file names itself is not looked up.",
+                },
+                layer: { type: "string", description: "Table of a GeoPackage, its first one by default." },
+                companions: RELATIVE_PATHS("The .dbf and .cpg of a shapefile: without them it has no attribute."),
+                noData: {
+                    type: ["number", "null"],
+                    description: "Value of a raster that shows nothing: that of the file by default, null for none.",
+                },
+            },
+            required: ["kind", "path"],
+            additionalProperties: false,
+        },
+        style: {
+            type: "object",
+            description:
+                "Paint of a vector: color (#rrggbb), width and radius in pixels, fillOpacity (0 to 1), and byField " +
+                "{ field, classes: [{ color, values or min and max, width, fillOpacity }], others: show or hide } to " +
+                "colour by the value of a field.",
+        },
+        filter: {
+            type: "object",
+            description: "Features of a vector to show: { field, values }, or all the others with exclude: true.",
+        },
+        finest: {
+            type: "integer",
+            description: "Deepest level to bake; a raster stops at the level of its own pixels.",
+        },
+        attribution: { type: "string", description: "Text the tiles are shown with, such as a copyright." },
+        extras: { type: "object", description: "Written as given in the extras of imagery.json." },
+        witness: {
+            type: "object",
+            description:
+                "A file the caller has just written in the project, { path, sha256 }: proof that the registered " +
+                "folder is the one it has open, not a copy of it.",
+        },
+    },
+    required: ["tileset", "id", "source", "finest", "attribution"],
+    additionalProperties: false,
+} as const;
+
 /** The tools of the `tiles` slot: a registry of local tile folders served over HTTP by this process. */
 export class TileServiceBehavior extends McpBehaviorBase {
     private readonly _publications: PublishJobs;
+    private readonly _bakes: BakeJobs;
 
     constructor(private readonly _context: ITileServiceContext) {
         super({ domain: "spacexr", namespace: "tiles", name: "SpaceXR tiles" });
         this._publications = _context.publications ?? new PublishJobs();
+        this._bakes = _context.bakes ?? new BakeJobs();
+    }
+
+    /** The jobs an id belongs to: the bakes, else the publications, which also answer for an unknown id. */
+    private _jobsOf(id: unknown): BakeJobs | PublishJobs {
+        return this._bakes.has(id) ? this._bakes : this._publications;
     }
 
     override getResources(): McpResource[] {
@@ -335,9 +405,21 @@ export class TileServiceBehavior extends McpBehaviorBase {
                 },
             },
             {
+                name: "bake_layer",
+                description:
+                    "Bake a vector (.shp, .gpkg, .geojson) or a GeoTIFF of a project into a layer laid over the " +
+                    "imagery of the Earth: a pyramid of transparent PNG tiles {z}/{x}/{y}.png of 256 pixels with its " +
+                    "imagery.json, in contents/tiles/<id>/ of the project. Returns at once with a job: follow it with " +
+                    "job_status, stop it with cancel_job. One source and one paint per layer. A tile that shows " +
+                    "nothing is not written. The layer is baked aside and takes the place of the last one at the end. " +
+                    "A refused request starts no job and writes nothing.",
+                inputSchema: BAKE_ARGUMENTS,
+            },
+            {
                 name: "job_status",
                 description:
-                    "Where a publication job stands: status (running, completed, failed, cancelled), progress " +
+                    "Where a bake or a publication stands. A bake: status, progress (phase, tiles done and in all), " +
+                    "then its bounds, its levels and the tiles written and empty. A publication: status (running, completed, failed, cancelled), progress " +
                     "(phase, files done and in all, bytes), and once completed the folder written, its served URL, " +
                     "the counts, the folders that were missing and the files this service does not serve by their " +
                     "extension; once failed, the step and the file.",
@@ -346,7 +428,8 @@ export class TileServiceBehavior extends McpBehaviorBase {
             {
                 name: "cancel_job",
                 description:
-                    "Stop a running publication job: its staging folder is removed and nothing is left. A " +
+                    "Stop a running bake or publication: its staging folder is removed and nothing is left; the " +
+                    "last bake of the layer stays as it was. A " +
                     "finished job is answered as it is.",
                 inputSchema: JOB_ID_ARGUMENT,
             },
@@ -515,10 +598,16 @@ export class TileServiceBehavior extends McpBehaviorBase {
                     });
                     return json({ job });
                 }
+                case "bake_layer": {
+                    const id = checkId(args.tileset, "tileset");
+                    const entry = registry.getTileset(id);
+                    if (!entry) throw new DatasetError(`no tileset "${id}": call list_tilesets for the ids`);
+                    return json({ job: await this._bakes.start(entry, args as unknown as IBakeRequest) });
+                }
                 case "job_status":
-                    return json({ job: this._publications.status(args.jobId) });
+                    return json({ job: this._jobsOf(args.jobId).status(args.jobId) });
                 case "cancel_job":
-                    return json({ job: this._publications.cancel(args.jobId) });
+                    return json({ job: this._jobsOf(args.jobId).cancel(args.jobId) });
                 case "server_info":
                     return json({
                         baseUrl,
@@ -540,7 +629,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                 default:
                     return failure(
                         `unknown tool ${name}: call list_datasets, register_dataset, describe_dataset, unregister_dataset, ` +
-                            "list_tilesets, register_tileset, describe_tileset, unregister_tileset, publish, " +
+                            "list_tilesets, register_tileset, describe_tileset, unregister_tileset, publish, bake_layer, " +
                             "job_status, cancel_job or server_info",
                     );
             }
