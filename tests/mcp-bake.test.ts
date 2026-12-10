@@ -98,6 +98,59 @@ beforeEach(async () => {
 afterEach(() => rm(base, { recursive: true, force: true }));
 
 describe("bake_layer", () => {
+    it("bakes a layer of one point or of points side by side, whole or filtered, with its whole marker", async () => {
+        const collection = (features: unknown[]): string => JSON.stringify({ type: "FeatureCollection", features });
+        const collar = feature("Point", [17.15, 60.98], "collar");
+        await file("sources/one.geojson", collection([collar]));
+        await file("sources/two.geojson", collection([collar, feature("Point", [17.1501, 60.9801], "other")]));
+        const style = { color: "#ff0000", width: 2, fillOpacity: 0.25, radius: 8 };
+        const finest = 16;
+        /** The painted pixels of the finest level, and the middle of them on the map, in pixels. */
+        const marker = async (id: string): Promise<{ count: number; x: number; y: number }> => {
+            const folder = join(entry.folder, "contents/tiles", id);
+            let [count, x, y] = [0, 0, 0];
+            for (const path of (await tree(folder)).filter((name) => name.startsWith(`${finest}/`))) {
+                const [, column, row] = path.split(/[/.]/u).map(Number);
+                const { data, info } = await sharp(join(folder, path))
+                    .ensureAlpha()
+                    .raw()
+                    .toBuffer({ resolveWithObject: true });
+                for (let i = 0; i < info.width * info.height; i++)
+                    if (data[i * 4 + 3]! > 0) {
+                        count++;
+                        x += column! * 256 + (i % 256) + 0.5;
+                        y += row! * 256 + Math.floor(i / 256) + 0.5;
+                    }
+            }
+            return { count, x: x / count, y: y / count };
+        };
+        const n = 256 * 2 ** finest;
+        const phi = (60.98 * Math.PI) / 180;
+        const [x, y] = [((17.15 + 180) / 360) * n, ((1 - Math.asinh(Math.tan(phi)) / Math.PI) / 2) * n];
+        for (const [id, overrides] of [
+            ["alone", { source: { kind: "vector", path: "sources/one.geojson" } }],
+            ["close", { source: { kind: "vector", path: "sources/two.geojson" } }],
+            [
+                "filtered",
+                {
+                    source: { kind: "vector", path: "sources/two.geojson" },
+                    filter: { field: "kind", values: ["collar"] },
+                },
+            ],
+        ] as [string, Partial<IBakeRequest>][]) {
+            const job = await bake({ id, style, finest, ...overrides });
+            expect(job.status, job.error).toBe("completed");
+            const painted = await marker(id);
+            // The two points are 10 m apart, about 8 pixels.
+            const apart = id === "close" ? 8 : 1;
+            expect(Math.abs(painted.x - x)).toBeLessThan(apart);
+            expect(Math.abs(painted.y - y)).toBeLessThan(apart);
+            // A disc of 8 pixels of radius and its outline, or two that overlap.
+            expect(painted.count).toBeGreaterThan(Math.PI * 8 ** 2);
+            expect(painted.count).toBeLessThan(Math.PI * 10 ** 2 * (id === "close" ? 2 : 1));
+        }
+    });
+
     it("bakes a vector into its tiles and its descriptor", async () => {
         const job = await bake({ extras: { geomodels: { revision: "r1" } } });
         expect(job.error).toBeUndefined();
