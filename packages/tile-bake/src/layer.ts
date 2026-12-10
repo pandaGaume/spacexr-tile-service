@@ -12,7 +12,7 @@ import {
 } from "@spacexr/tiles";
 import { TileBakeError } from "./errors";
 import { readGeoPackage } from "./formats/geopackage";
-import { overlaps, tileBounds, type ILonLatBounds } from "./mercator";
+import { lonLatToMercator, mercatorToLonLat, overlaps, tileBounds, type ILonLatBounds } from "./mercator";
 import {
     drapeVectorLayer,
     drapeVectorPaint,
@@ -110,6 +110,24 @@ function tooCoarse(bounds: ILonLatBounds, tile: ILonLatBounds): boolean {
     return tile.east - tile.west > COARSEST_TILE_RATIO * extent;
 }
 
+/**
+ * The rectangle a vector layer is baked over. A layer too small for every level, one point or a few side by side, would
+ * be shown nowhere: it is given the extent its widths are given for, around it at the finest level, so that it reads at
+ * its size there. Any other layer keeps its own.
+ */
+function vectorExtent(bounds: ILonLatBounds, finest: number): ILonLatBounds {
+    const lod = Math.min(finest, VECTOR_MAX_LOD);
+    const [x0, y0] = lonLatToMercator(lod, bounds.west, bounds.north);
+    const [x1, y1] = lonLatToMercator(lod, bounds.east, bounds.south);
+    const [x, y] = [(x0 + x1) / 2, (y0 + y1) / 2];
+    if (!tooCoarse(bounds, tileBounds({ lod, x: Math.floor(x), y: Math.floor(y) }))) return bounds;
+    const half = STYLE_EXTENT_PIXELS / 2 / BAKED_TILE_SIZE;
+    const onMap = (value: number): number => Math.max(0, Math.min(2 ** lod, value));
+    const [west, north] = mercatorToLonLat(lod, onMap(x - half), onMap(y - half));
+    const [east, south] = mercatorToLonLat(lod, onMap(x + half), onMap(y + half));
+    return { west, south, east, north };
+}
+
 /** The features of a vector file, in the coordinates of the file. */
 export async function readVectorSet(source: IVectorSourceSpec, files: ILayerFiles): Promise<IVectorSet> {
     const file = await files.read(source.path);
@@ -193,9 +211,13 @@ async function openVectorLayer(
     const shown = style
         ? { ...set, features: set.features.filter((feature) => drapeShows(style, feature.properties)) }
         : set;
-    const bounds = layerBounds(drapeVectorLayer("layer", shown, transform.toLonLat));
-    const whole = layerBounds(geo);
-    if (!bounds || !whole) throw new TileBakeError("layer.empty");
+    const [shownBounds, fileBounds] = [
+        layerBounds(drapeVectorLayer("layer", shown, transform.toLonLat)),
+        layerBounds(geo),
+    ];
+    if (!shownBounds || !fileBounds) throw new TileBakeError("layer.empty");
+    const bounds = vectorExtent(shownBounds, spec.finest);
+    const whole = vectorExtent(fileBounds, spec.finest);
     const metrics = layerMetrics(spec.finest);
     const levels = pyramidLevels(metrics, bounds, { finest: spec.finest, coarsestTileRatio: COARSEST_TILE_RATIO });
     const paint = drapeVectorPaint("layer", geo, style ?? DEFAULT_DRAPE_STYLE);
