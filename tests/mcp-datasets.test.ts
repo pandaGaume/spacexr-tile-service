@@ -10,7 +10,7 @@ import { DatasetError, DatasetRegistry, inspectDataset } from "../tools/mcp/regi
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const cube = {
-    scheme: "spacexr-cube-equiangular/1",
+    scheme: "spacexr-cube-equiangular/v1",
     body: "moon",
     frame: "IAU_MOON",
     referenceRadii: [1737400, 1737400, 1737400],
@@ -24,7 +24,7 @@ const cube = {
 };
 
 const mercator = {
-    scheme: "spacexr-web-mercator/1",
+    scheme: "spacexr-web-mercator/v1",
     body: "earth",
     referenceRadii: [6378137, 6378137, 6356752.314245],
     content: "imagery",

@@ -267,7 +267,7 @@ export async function buildMoricImagery(
         const maxLOD = coverage === "global" ? deepest : globalMaxLOD;
         const subtrees = coverage === "global" ? [] : marsSubtrees(files, globalMaxLOD);
         await writeJson(resolve(work, "imagery.json"), {
-            scheme: "spacexr-cube-equiangular/1",
+            scheme: "spacexr-cube-equiangular/v1",
             body: "Mars",
             frame: FRAME,
             referenceRadii: MARS_2000,

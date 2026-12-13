@@ -17,8 +17,16 @@
   ],
   "properties": {
     "scheme": {
-      "const": "spacexr-cube-equiangular/1",
-      "type": "string"
+      "anyOf": [
+        {
+          "const": "spacexr-cube-equiangular/v1",
+          "type": "string"
+        },
+        {
+          "const": "spacexr-cube-equiangular/1",
+          "type": "string"
+        }
+      ]
     },
     "body": {
       "minLength": 1,

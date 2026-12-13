@@ -61,7 +61,7 @@ Registered datasets are served under `/datasets/<id>/`. A descriptor request ret
 | `unregister_dataset` | `id`                                                                  | Removes the entry; the files are untouched                |
 | `server_info`        | none                                                                  | HTTP base URL, slot, broker and registry path             |
 
-Without `descriptors`, registration looks for `imagery.json`, `elevation.json` and `normals.json`, then for any top-level descriptor keyed by its `content`. Each descriptor needs a string `scheme`, a `content`, a relative `tiles` template naming `{z}`, `{x}` and `{y}`, and integer `minLOD` and `maxLOD`. At least one tile of level `minLOD` must exist where the template names it. The check is scheme-agnostic: cube descriptors (`spacexr-cube-equiangular/1`) and projected ones (`spacexr-web-mercator/1`) pass alike, and the service serves what each declares.
+Without `descriptors`, registration looks for `imagery.json`, `elevation.json` and `normals.json`, then for any top-level descriptor keyed by its `content`. Each descriptor needs a string `scheme`, a `content`, a relative `tiles` template naming `{z}`, `{x}` and `{y}`, and integer `minLOD` and `maxLOD`. At least one tile of level `minLOD` must exist where the template names it. The check is scheme-agnostic: cube descriptors (`spacexr-cube-equiangular/v1`) and projected ones (`spacexr-web-mercator/v1`) pass alike, and the service serves what each declares.
 
 The registry is kept in `.local/mcp-datasets.json`, which is not versioned. Each entry records `id`, `title`, the absolute `folder`, its `descriptors` by role and `registeredAt`.
 
@@ -97,7 +97,7 @@ The constants are documented in `tools/mcp/publish.ts` and `tools/mcp/publish-jo
 
 ### Baked layers
 
-`bake_layer` turns a vector file or a GeoTIFF of a project into a layer laid over the imagery of the Earth: transparent PNG tiles of 256 pixels, `contents/tiles/<id>/{z}/{x}/{y}.png`, and their `imagery.json` (`spacexr-web-mercator/1`). The reading, the reprojection and the painting are those of `packages/tile-bake` (`@spacexr/tile-bake`), which GeoModels Studio also runs in the browser for small layers; only the canvas differs, `@napi-rs/canvas` (Skia) here.
+`bake_layer` turns a vector file or a GeoTIFF of a project into a layer laid over the imagery of the Earth: transparent PNG tiles of 256 pixels, `contents/tiles/<id>/{z}/{x}/{y}.png`, and their `imagery.json` (`spacexr-web-mercator/v1`). The reading, the reprojection and the painting are those of `packages/tile-bake` (`@spacexr/tile-bake`), which GeoModels Studio also runs in the browser for small layers; only the canvas differs, `@napi-rs/canvas` (Skia) here.
 
 | Tool         | Arguments                                                                                                                     | Result                                                                                                      |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |

@@ -328,7 +328,7 @@ async function generatePilot(
         ["imagery", "global-imagery", "webp"],
     ] as const) {
         const descriptor: ICelestialDataset = {
-            scheme: "spacexr-cube-equiangular/1",
+            scheme: "spacexr-cube-equiangular/v1",
             body: "Moon",
             frame: config.frame,
             referenceRadii: config.referenceRadii,

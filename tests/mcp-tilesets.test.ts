@@ -35,7 +35,7 @@ const tileset = (...children: string[]) => ({
 });
 
 const mercator = {
-    scheme: "spacexr-web-mercator/1",
+    scheme: "spacexr-web-mercator/v1",
     content: "imagery",
     minLOD: 1,
     maxLOD: 2,

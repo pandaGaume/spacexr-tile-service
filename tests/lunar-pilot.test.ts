@@ -200,7 +200,7 @@ describe("local pilot HTTP inventory", () => {
         await writeJson(storagePath(root, `${directory}/pilot.json`), manifest);
         await atomicWrite(storagePath(root, `${directory}/${path}`), bytes);
         await writeJson(storagePath(root, `${directory}/imagery.json`), {
-            scheme: "spacexr-cube-equiangular/1",
+            scheme: "spacexr-cube-equiangular/v1",
             body: "Moon",
             frame: "MOON_ME",
             referenceRadii: [1738100, 1738100, 1738100],
