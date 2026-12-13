@@ -34,7 +34,7 @@ const isFiniteNumber = (value: unknown): value is number => typeof value === "nu
 /**
  * Check the generic shape of a tile descriptor: `scheme`, `content` and a relative `tiles` template naming a level
  * and a column and row, with integer `minLOD` and `maxLOD`. Optional fields common to the known schemes
- * (`spacexr-cube-equiangular/1`, `spacexr-web-mercator/1`) are checked only when present.
+ * (`spacexr-cube-equiangular/v1`, `spacexr-web-mercator/v1`) are checked only when present.
  */
 export function checkDescriptor(value: unknown): IDescriptorCheck {
     const errors: string[] = [];
@@ -43,7 +43,7 @@ export function checkDescriptor(value: unknown): IDescriptorCheck {
         return { errors: ["the descriptor must be a JSON object"], warnings };
     const record = value as Record<string, unknown>;
     if (typeof record.scheme !== "string" || record.scheme.length === 0)
-        errors.push("`scheme` must be a non-empty string, for instance spacexr-cube-equiangular/1");
+        errors.push("`scheme` must be a non-empty string, for instance spacexr-cube-equiangular/v1");
     if (typeof record.content !== "string" || record.content.length === 0)
         errors.push("`content` must be a non-empty string: elevation, imagery or normals");
     else if (!(DESCRIPTOR_ROLES as readonly string[]).includes(record.content))

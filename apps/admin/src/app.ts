@@ -569,7 +569,7 @@ function defaultDescriptor(body: IBodyReference): ICubeDatasetDescriptor {
     const lunar = body.id === "moon",
         radius = lunar ? 1737400 : body.semiMajorAxisMetres;
     return {
-        scheme: "spacexr-cube-equiangular/1",
+        scheme: "spacexr-cube-equiangular/v1",
         body: body.profile.catalogueName,
         frame: lunar ? "MOON_ME" : body.profile.referenceFrame,
         referenceRadii: [radius, radius, lunar ? radius : body.semiMinorAxisMetres],

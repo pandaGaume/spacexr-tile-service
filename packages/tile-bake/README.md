@@ -2,7 +2,7 @@
 
 Bakes a vector file (shapefile, GeoPackage, GeoJSON) or a GeoTIFF into a pyramid of 2D tiles laid over the imagery of a
 terrain: `{z}/{x}/{y}.png` of 256 pixels, transparent where the source shows nothing, and the descriptor of the pyramid
-(`spacexr-web-mercator/1`).
+(`spacexr-web-mercator/v1`).
 
 The package reads, reprojects and paints. It has no DOM, no file system and no image encoder of its own: the caller
 brings them, so a page and a Node service bake with the same code.

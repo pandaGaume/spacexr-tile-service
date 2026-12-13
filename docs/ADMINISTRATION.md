@@ -34,7 +34,7 @@ Lists are cursor-paginated. Read-only principals can inspect data without edit c
 
 ## Dataset declarations
 
-Each draft has a display name, enabled body ID, public source URL, attribution, notes and a `spacexr-cube-equiangular/1` descriptor. The descriptor names the catalogue body, dataset frame, optional explicit frame version, three reference radii in metres, content type, encoding, tile size, globally available levels, refined subtrees and URL template with face/z/x/y placeholders.
+Each draft has a display name, enabled body ID, public source URL, attribution, notes and a `spacexr-cube-equiangular/v1` descriptor. The descriptor names the catalogue body, dataset frame, optional explicit frame version, three reference radii in metres, content type, encoding, tile size, globally available levels, refined subtrees and URL template with face/z/x/y placeholders.
 
 An elevation descriptor uses `terrarium` or `float32-le`. Heights are radial metres over its declared reference surface. Imagery uses `png`, `jpeg` or `webp`. `tileSize` counts cells; an elevation tile contains one additional point sample on each side. The descriptor is metadata only; this application does not implement the client cube geometry.
 

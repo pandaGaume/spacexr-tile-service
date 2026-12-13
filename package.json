@@ -48,7 +48,7 @@
     "@spacexr/geodesy": "0.6.0",
     "@spacexr/quantia": "0.1.1",
     "@spacexr/terrain-core": "0.1.0",
-    "@spacexr/tiles": "0.1.0",
+    "@spacexr/tiles": "0.2.0",
     "aws4fetch": "1.0.20",
     "geotiff": "3.0.5",
     "gl-matrix": "3.4.4",

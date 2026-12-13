@@ -1,7 +1,7 @@
 /** Generated from the shared JSON schema. Do not edit by hand. */
 
 export interface ICubeDatasetDescriptor {
-  scheme: "spacexr-cube-equiangular/1";
+  scheme: "spacexr-cube-equiangular/v1" | "spacexr-cube-equiangular/1";
   body: string;
   frame: string;
   frameVersion?: string;

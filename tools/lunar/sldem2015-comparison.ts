@@ -261,7 +261,7 @@ async function generateComparisonTile(
             schema: "spacexr-dem-tile/1",
             body: "Moon",
             frame: "MOON_ME_DE421",
-            tileMatrixSet: "spacexr-cube-equiangular/1",
+            tileMatrixSet: "spacexr-cube-equiangular/v1",
             tile: address,
             variant,
             sourceFrame: "MOON_ME_DE421",

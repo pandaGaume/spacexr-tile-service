@@ -16,7 +16,8 @@ export const CubeSubtreeSchema = Type.Object(
 /** Dataset declaration for the celestial tiling specification. Elevation heights are radial metres. */
 export const CubeDatasetDescriptorSchema = Type.Object(
     {
-        scheme: Type.Literal("spacexr-cube-equiangular/1"),
+        // The scheme written before its version was explicit is still accepted, for the drafts saved with it.
+        scheme: Type.Union([Type.Literal("spacexr-cube-equiangular/v1"), Type.Literal("spacexr-cube-equiangular/1")]),
         body: Type.String({ minLength: 1, maxLength: 80 }),
         frame: Type.String({ minLength: 1, maxLength: 120 }),
         frameVersion: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),

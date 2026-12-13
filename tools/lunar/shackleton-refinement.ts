@@ -348,7 +348,7 @@ export async function buildShackletonRefinement(
                     schema: "spacexr-dem-tile/1",
                     body: "Moon",
                     frame: "MOON_ME_DE421",
-                    tileMatrixSet: "spacexr-cube-equiangular/1",
+                    tileMatrixSet: "spacexr-cube-equiangular/v1",
                     tile: { face: address.face, level: address.lod, x: address.x, y: address.y },
                     raster: { width: TILE_SIZE + 1, height: TILE_SIZE + 1, cellsPerSide: TILE_SIZE, registration: "shared-vertex-grid" },
                     heightReference: "radial-height-over-reference-surface",
