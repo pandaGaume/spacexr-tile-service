@@ -1,14 +1,13 @@
-import { copyFile, link, mkdir, readFile, stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { link, mkdir, readFile, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import sharp from "sharp";
 import { fromFile } from "geotiff";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid, terrariumPixel } from "@spacexr/dem";
 import { cubeFaceCoordinates, cubeTileDirection, cubeTileNeighbor } from "@spacexr/tiles/cube";
 import { ReferenceSurface } from "@spacexr/tiles/surface";
 import { TileNeighbor, type ITileAddress } from "@spacexr/tiles/addressing";
 import { rebaseRadialHeight } from "@spacexr/tiles/reprojection";
-import { configuration } from "./pilot";
 import {
     atomicWrite,
     download,
@@ -34,6 +33,8 @@ const SLDEM_PPD = 512;
 const LEVEL_0_SPACING = ((Math.PI / 2) * SOURCE_RADIUS) / TILE_SIZE;
 /** Distance between two samples of SLDEM2015 along the equator of the source sphere. */
 const SLDEM_SPACING = (2 * Math.PI * SOURCE_RADIUS) / (360 * SLDEM_PPD);
+const LOLA_128_KEY = "sources/moon/pds/LDEM_128.IMG";
+const LOLA_128_SPACING = (2 * Math.PI * SOURCE_RADIUS) / (360 * 128);
 const EDGES = [TileNeighbor.N, TileNeighbor.E, TileNeighbor.S, TileNeighbor.W] as const;
 /**
  * The PDS special pixels of a 32-bit real raster (null, saturation) are the five lowest floats from 0xFF7FFFFB: no
@@ -75,6 +76,8 @@ export interface ILunarRegion {
     gapMeasurements: readonly ILunarPointCloud[];
     /** Files kept beside the sources for their provenance and their quality: readme, confidence map. */
     documents: readonly IRegionalFile[];
+    /** Width of the inner SLDEM2015 blend at the outer edges of the region's coarsest tiles. */
+    baseBlendWidthMetres?: number;
 }
 
 const LROC_TRANQPIT1 = "https://pds.lroc.im-ldi.com/data/LRO-L-LROC-5-RDR-V1.0/LROLRC_2001/DATA/SDP/NAC_DTM/TRANQPIT1";
@@ -83,6 +86,7 @@ export const LUNAR_REGIONS: readonly ILunarRegion[] = [
     {
         id: "tranquillitatis-pit",
         name: "Mare Tranquillitatis pit",
+        baseBlendWidthMetres: LOLA_128_SPACING,
         sources: [
             {
                 id: "nac-dtm-2m",
@@ -101,8 +105,7 @@ export const LUNAR_REGIONS: readonly ILunarRegion[] = [
                     maxBytes: 256 * 1024 ** 2,
                 },
                 entry: "PitMorphologyDataArchive/Final_Models/NAC_PC_MTP_0834N03322.CSV",
-                credit:
-                    "Wagner, R. V. and Robinson, M. S. (2022), Internal morphology point clouds of lunar pits, Zenodo, doi:10.5281/zenodo.6622042, CC BY 4.0",
+                credit: "Wagner, R. V. and Robinson, M. S. (2022), Internal morphology point clouds of lunar pits, Zenodo, doi:10.5281/zenodo.6622042, CC BY 4.0",
             },
         ],
         documents: [
@@ -148,27 +151,46 @@ async function sldemReceipts(root: string): Promise<ISLDEMReceipt[]> {
         schema: string;
         receipts: ISLDEMReceipt[];
     };
-    if (catalog.schema !== "lunar-sldem2015-source/1") throw new Error("Index SLDEM2015 first: npm run lunar -- sldem-import");
+    if (catalog.schema !== "lunar-sldem2015-source/1")
+        throw new Error("Index SLDEM2015 first: npm run lunar -- sldem-import");
     return catalog.receipts;
 }
 
 /** Zenodo refuses requests without a client name; this one names the tool, nothing about its user. */
 const namedFetch: typeof fetch = (input, init) =>
-    fetch(input, { ...init, headers: { ...(init?.headers as Record<string, string>), "User-Agent": "spacexr-tile-service" } });
+    fetch(input, {
+        ...init,
+        headers: { ...(init?.headers as Record<string, string>), "User-Agent": "spacexr-tile-service" },
+    });
 
 /**
  * Downloads the files of a region and the SLDEM2015 region under it, each checked against its receipt when present.
  * Nothing is published.
  */
-export async function importLunarRegion(root: string, region: ILunarRegion, log = console.log): Promise<IRegionalSources> {
+export async function importLunarRegion(
+    root: string,
+    region: ILunarRegion,
+    log = console.log,
+): Promise<IRegionalSources> {
     await initializeStorage(root, 4 * 1024 ** 3);
     return withImportLock(root, async () => {
         const receipts: IRegionalReceipt[] = [];
-        for (const item of [...region.sources, ...region.gapMeasurements.map((cloud) => cloud.archive), ...region.documents]) {
+        for (const item of [
+            ...region.sources,
+            ...region.gapMeasurements.map((cloud) => cloud.archive),
+            ...region.documents,
+        ]) {
             log(`Download ${item.url}`);
-            const receipt = await download(item.url, storagePath(root, item.file), item.maxBytes, undefined, namedFetch, {
-                timeoutMs: 3600000,
-            });
+            const receipt = await download(
+                item.url,
+                storagePath(root, item.file),
+                item.maxBytes,
+                undefined,
+                namedFetch,
+                {
+                    timeoutMs: 3600000,
+                },
+            );
             receipts.push({ file: item.file, url: item.url, bytes: receipt.bytes, sha256: receipt.sha256 });
         }
         const sldem = await siteSLDEM(root, region);
@@ -177,7 +199,12 @@ export async function importLunarRegion(root: string, region: ILunarRegion, log 
             schema: SOURCES_SCHEMA,
             region: region.id,
             receipts,
-            sldem: { id: sldem.id, floatImage: sldem.floatImage, bytes: loaded.values.byteLength, sha256: loaded.sha256 },
+            sldem: {
+                id: sldem.id,
+                floatImage: sldem.floatImage,
+                bytes: loaded.values.byteLength,
+                sha256: loaded.sha256,
+            },
         };
         await writeJson(storagePath(root, `catalog/${region.id}-sources.json`), catalog);
         log(`${region.name}: ${receipts.length} files and ${sldem.id} ready.`);
@@ -238,7 +265,8 @@ async function loadGeoTiff(file: string): Promise<IRaster> {
             if (origin !== undefined && Number(origin) !== 0)
                 throw new Error(`${file} has a projection origin off the equator: unsupported.`);
         const radius = Number(keys.GeogSemiMajorAxisGeoKey ?? SOURCE_RADIUS);
-        if (radius !== SOURCE_RADIUS) throw new Error(`${file} is projected on a sphere of ${radius} m, not ${SOURCE_RADIUS} m.`);
+        if (radius !== SOURCE_RADIUS)
+            throw new Error(`${file} is projected on a sphere of ${radius} m, not ${SOURCE_RADIUS} m.`);
         const values = (await image.readRasters({ interleave: true })) as Float32Array;
         return {
             width: image.getWidth(),
@@ -264,7 +292,10 @@ function sourceXY(latitude: number, longitude: number, raster: IRaster): [number
     if (delta > 180) delta -= 360;
     else if (delta < -180) delta += 360;
     const parallel = (raster.standardParallel * Math.PI) / 180;
-    return [((delta * Math.PI) / 180) * SOURCE_RADIUS * Math.cos(parallel), ((latitude * Math.PI) / 180) * SOURCE_RADIUS];
+    return [
+        ((delta * Math.PI) / 180) * SOURCE_RADIUS * Math.cos(parallel),
+        ((latitude * Math.PI) / 180) * SOURCE_RADIUS,
+    ];
 }
 
 function sourceBounds(raster: IRaster): IBounds {
@@ -273,9 +304,16 @@ function sourceBounds(raster: IRaster): IBounds {
     const parallel = (raster.standardParallel * Math.PI) / 180;
     const lats = ys.map((y) => ((y / SOURCE_RADIUS) * 180) / Math.PI);
     const lons = xs.map(
-        (x) => (((raster.centralMeridian + ((x / (SOURCE_RADIUS * Math.cos(parallel))) * 180) / Math.PI) % 360) + 360) % 360,
+        (x) =>
+            (((raster.centralMeridian + ((x / (SOURCE_RADIUS * Math.cos(parallel))) * 180) / Math.PI) % 360) + 360) %
+            360,
     );
-    return { minLat: Math.min(...lats), maxLat: Math.max(...lats), minLon: Math.min(...lons), maxLon: Math.max(...lons) };
+    return {
+        minLat: Math.min(...lats),
+        maxLat: Math.max(...lats),
+        minLon: Math.min(...lons),
+        maxLon: Math.max(...lons),
+    };
 }
 
 /** Bilinear height of a raster where its samples have data, `NaN` elsewhere. */
@@ -668,12 +706,17 @@ function cascadeHeight(
     index: number,
     latitude: number,
     longitude: number,
+    sldemWeight = 1,
 ): { height: number; weight: number } {
     if (index >= sources.length) return { height: base(latitude, longitude), weight: 0 };
     const own = sources[index]!.sample(latitude, longitude);
-    if (own.weight === 1) return own;
-    const below = cascadeHeight(sources, base, index + 1, latitude, longitude).height;
-    return { height: own.weight === 0 ? below : own.height * own.weight + below * (1 - own.weight), weight: own.weight };
+    const weight = sources[index]!.id === "sldem2015" ? own.weight * sldemWeight : own.weight;
+    if (weight === 1) return own;
+    const below = cascadeHeight(sources, base, index + 1, latitude, longitude, sldemWeight).height;
+    return {
+        height: weight === 0 ? below : own.height * weight + below * (1 - weight),
+        weight,
+    };
 }
 
 /** Tiles of one level over an extent, with one tile of margin, on a single cube face. */
@@ -707,41 +750,182 @@ function parentAt(address: ITileAddress, lod: number): ITileAddress {
     return { face: address.face, lod, x: Math.floor(address.x / 2 ** shift), y: Math.floor(address.y / 2 ** shift) };
 }
 
+type IDirection = ReturnType<typeof cubeTileDirection>;
+
+/** Use the same sample directions as the tile builder when testing whether a tile has native data. */
+function hasCoverage(address: ITileAddress, source: IHeightSource): boolean {
+    const direction = { x: 0, y: 0, z: 0 };
+    for (let row = 0; row <= TILE_SIZE; row++)
+        for (let column = 0; column <= TILE_SIZE; column++) {
+            cubeTileDirection(address, column / TILE_SIZE, row / TILE_SIZE, direction);
+            const latitude = (Math.atan2(direction.z, Math.hypot(direction.x, direction.y)) * 180) / Math.PI;
+            const longitude = (Math.atan2(direction.y, direction.x) * 180) / Math.PI;
+            if (source.sample(latitude, longitude).weight > 0) return true;
+        }
+    return false;
+}
+
+function regionalAddresses(
+    bounds: IBounds,
+    cascade: readonly IHeightSource[],
+    levels: readonly { minLOD: number; maxLOD: number }[],
+): Map<number, ITileAddress[]> {
+    const result = new Map<number, ITileAddress[]>();
+    let below = addresses(bounds, levels.at(-1)!.maxLOD);
+    for (let index = cascade.length - 1; index >= 0; index--)
+        for (let lod = levels[index]!.maxLOD; lod >= levels[index]!.minLOD; lod--) {
+            const parents = below.map((address) => parentAt(address, lod));
+            const wanted = [...new Map(parents.map((address) => [key(address), address])).values()];
+            below = wanted.filter((address) => hasCoverage(address, cascade[index]!));
+            result.set(lod, below);
+        }
+    return result;
+}
+
+const cross = (a: IDirection, b: IDirection): IDirection => ({
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+});
+
+const dot = (a: IDirection, b: IDirection): number => a.x * b.x + a.y * b.y + a.z * b.z;
+
+function angularDistance(a: IDirection, b: IDirection): number {
+    const { x, y, z } = cross(a, b);
+    return Math.atan2(Math.hypot(x, y, z), dot(a, b));
+}
+
+interface IFootprintEdge {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    distance: (direction: IDirection) => number;
+}
+
+/** A cell edge on one face is a segment of a great circle on the source sphere. */
+function footprintEdge(address: ITileAddress, ax: number, ay: number, bx: number, by: number): IFootprintEdge {
+    const a = cubeTileDirection(address, ax, ay);
+    const b = cubeTileDirection(address, bx, by);
+    const normal = cross(a, b);
+    const length = Math.hypot(normal.x, normal.y, normal.z);
+    const afterStart = cross(normal, a);
+    const beforeEnd = cross(b, normal);
+    return {
+        minX: address.x + Math.min(ax, bx),
+        maxX: address.x + Math.max(ax, bx),
+        minY: address.y + Math.min(ay, by),
+        maxY: address.y + Math.max(ay, by),
+        distance: (direction) =>
+            dot(direction, afterStart) >= 0 && dot(direction, beforeEnd) >= 0
+                ? Math.asin(Math.min(1, Math.abs(dot(direction, normal)) / length)) * SOURCE_RADIUS
+                : Math.min(angularDistance(direction, a), angularDistance(direction, b)) * SOURCE_RADIUS,
+    };
+}
+
+/** Build a blend evaluated from the same outer footprint at every level, including along shared tile borders. */
+function regionalBaseBlend(footprint: readonly ITileAddress[], width: number) {
+    const lod = footprint[0]!.lod;
+    const addresses = new Set(footprint.map(key));
+    const edges: IFootprintEdge[] = [];
+    const corners = [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+    ] as const;
+    for (const address of footprint)
+        for (const [index, side] of EDGES.entries()) {
+            const neighbor = cubeTileNeighbor(address, side);
+            if (!neighbor || !addresses.has(key(neighbor.address))) {
+                const [ax, ay] = corners[index]!;
+                const [bx, by] = corners[(index + 1) % corners.length]!;
+                edges.push(footprintEdge(address, ax, ay, bx, by));
+            }
+        }
+    // On a cube face the derivative of either equiangular coordinate is at most sqrt(3) per radian before rescaling.
+    const margin = (2 * width * 2 ** lod) / (SOURCE_RADIUS * (Math.PI / 2));
+    return (address: ITileAddress) => {
+        const scale = 2 ** (address.lod - lod);
+        const originX = address.x / scale;
+        const originY = address.y / scale;
+        const candidates = edges.filter(
+            ({ minX, maxX, minY, maxY }) =>
+                originX - margin <= maxX &&
+                originX + 1 / scale + margin >= minX &&
+                originY - margin <= maxY &&
+                originY + 1 / scale + margin >= minY,
+        );
+        if (candidates.length === 0) return undefined;
+        return (direction: IDirection, u: number, v: number) => {
+            const x = originX + u / scale;
+            const y = originY + v / scale;
+            let distance = width;
+            for (const edge of candidates)
+                if (
+                    x + margin >= edge.minX &&
+                    x - margin <= edge.maxX &&
+                    y + margin >= edge.minY &&
+                    y - margin <= edge.maxY
+                )
+                    distance = Math.min(distance, edge.distance(direction));
+            return smoothstep(distance / width);
+        };
+    };
+}
+
 /** A regional tile and what the region record keeps of it beyond the global inventory. */
 interface IRegionalTile {
     file: IGlobalFile;
     source: string;
     coverage: number;
+    provenance?: { kind: "calculated"; modifiedSamples: number };
+}
+
+/** Controls the parent revision and destination of an isolated regional build. */
+export interface IBuildLunarRegionOptions {
+    baseRevision?: string;
+    outputRoot?: string;
+    activate?: boolean;
 }
 
 /** Schema of the record of a regional refinement, `<region>.json` beside the manifest of the revision. */
 export const LUNAR_REGIONAL_SCHEMA = "lunar-regional-refinement/1";
 
 /**
- * Builds an immutable global revision: the latest global Moon revision, its tiles linked, with the tiles of a region on
+ * Builds an immutable global revision: the selected global Moon revision, its tiles linked, with the tiles of a region on
  * the levels below it. SLDEM2015 fills the levels its spacing supports right under the global levels, over the parents
  * of the tiles of the region's first source; each source of the region then fills its own levels where it has data,
  * blending into the sources below it at the limit of its data. Heights are radial above the reference surface of the
- * revision, as in the global tiles. Writes `datasets/moon/global-<revision>/` and points `catalog/latest-global.json`
- * at it; nothing is published.
+ * revision, as in the global tiles. Writes `datasets/moon/global-<revision>/` under the output root. A default build
+ * updates `catalog/latest-global.json`; an isolated or explicitly based build updates it only when requested.
  */
 export async function buildLunarRegion(
     root: string,
     region: ILunarRegion,
     log: (message: string) => void = console.log,
+    options: IBuildLunarRegionOptions = {},
 ): Promise<{ directory: string; manifest: IGlobalManifest }> {
-    return withImportLock(root, async () => {
-        const pointer = JSON.parse(await readFile(storagePath(root, "catalog/latest-global.json"), "utf8")) as {
-            directory: string;
-            revision: string;
-        };
+    const outputRoot = resolve(options.outputRoot ?? root);
+    const activate = options.activate ?? (outputRoot === resolve(root) && options.baseRevision === undefined);
+    if (options.baseRevision !== undefined && !/^[0-9a-f]{20}$/.test(options.baseRevision))
+        throw new Error("The base Moon revision must be a 20-digit hexadecimal hash.");
+    if (options.outputRoot !== undefined) await mkdir(storagePath(outputRoot, "work"), { recursive: true });
+    return withImportLock(outputRoot, async () => {
+        const pointer =
+            options.baseRevision === undefined
+                ? (JSON.parse(await readFile(storagePath(root, "catalog/latest-global.json"), "utf8")) as {
+                      directory: string;
+                      revision: string;
+                  })
+                : { directory: `datasets/moon/global-${options.baseRevision}`, revision: options.baseRevision };
         const base = JSON.parse(
             await readFile(storagePath(root, `${pointer.directory}/manifest.json`), "utf8"),
         ) as IGlobalManifest;
         if (base.revision !== pointer.revision || base.status !== "verified")
             throw new Error("The base Moon pyramid is not verified.");
         if (base.refinements?.some((refinement) => refinement.id === region.id))
-            throw new Error(`The latest Moon revision already includes ${region.id}.`);
+            throw new Error(`Base Moon revision ${base.revision} already includes ${region.id}.`);
         const catalog = JSON.parse(
             await readFile(storagePath(root, `catalog/${region.id}-sources.json`), "utf8"),
         ) as IRegionalSources;
@@ -751,13 +935,13 @@ export async function buildLunarRegion(
             if ((await hashFile(storagePath(root, receipt.file))) !== receipt.sha256)
                 throw new Error(`${receipt.file} differs from its receipt.`);
 
-        const config = await configuration(root);
-        const reference = new ReferenceSurface(...config.referenceRadii);
+        const reference = new ReferenceSurface(...base.referenceRadii);
         const lola = await loadGlobalFallback(root);
         const lolaBase = (latitude: number, longitude: number): number => sampleLolaMetres(lola, longitude, latitude);
         const sldemReceipt = (await sldemReceipts(root)).find((receipt) => receipt.id === catalog.sldem.id)!;
         const sldemBytes = await readFile(storagePath(root, sldemReceipt.floatImage));
-        if (sha256(sldemBytes) !== catalog.sldem.sha256) throw new Error(`${sldemReceipt.id} differs from its receipt.`);
+        if (sha256(sldemBytes) !== catalog.sldem.sha256)
+            throw new Error(`${sldemReceipt.id} differs from its receipt.`);
 
         // The cascade, coarsest first: SLDEM2015, then the sources of the region.
         const cascade: IHeightSource[] = [sldemSource(sldemReceipt, sldemBytes)];
@@ -776,7 +960,13 @@ export async function buildLunarRegion(
                     const archive = await readFile(storagePath(root, cloud.archive.file));
                     const points = readPointCloud(zipEntry(archive, cloud.entry).toString("utf8"));
                     const fill = fillGaps(raster, points);
-                    fills.push({ source: definition.id, measurements: cloud.id, credit: cloud.credit, points: points.length, ...fill });
+                    fills.push({
+                        source: definition.id,
+                        measurements: cloud.id,
+                        credit: cloud.credit,
+                        points: points.length,
+                        ...fill,
+                    });
                     log(
                         `${definition.id}: ${fill.filled} pixels in ${fill.gaps} gaps filled, ${fill.measured} from ${cloud.id} ` +
                             `(${points.length} points), the others from a Delaunay triangulation.`,
@@ -784,8 +974,14 @@ export async function buildLunarRegion(
                 }
             rasters.push(raster);
             const source = rasterSource(definition.id, raster, spacingBelow);
-            gaps.push({ source: definition.id, pixels: source.gapPixels, squareMetres: source.gapPixels * raster.pixelX * raster.pixelY });
-            log(`${definition.id}: ${source.gapPixels} pixels without data inside the footprint, filled by the source below.`);
+            gaps.push({
+                source: definition.id,
+                pixels: source.gapPixels,
+                squareMetres: source.gapPixels * raster.pixelX * raster.pixelY,
+            });
+            log(
+                `${definition.id}: ${source.gapPixels} pixels without data inside the footprint, filled by the source below.`,
+            );
             cascade.push(source);
             spacingBelow = raster.pixelX;
         }
@@ -799,17 +995,49 @@ export async function buildLunarRegion(
             levels.push({ minLOD, maxLOD });
             minLOD = maxLOD + 1;
         }
+        const inventory = regionalAddresses(sourceBounds(rasters.at(-1)!), cascade, levels);
+        const footprint = inventory.get(levels[0]!.minLOD)!;
+        if (footprint.length === 0) throw new Error(`${region.id} has no covered regional footprint.`);
+        const width = region.baseBlendWidthMetres;
+        if (width !== undefined && (!Number.isFinite(width) || width <= 0))
+            throw new RangeError("A lunar regional blend width must be finite and positive.");
+        const blendForTile = width === undefined ? undefined : regionalBaseBlend(footprint, width);
+        const lolaInput = base.sources.find((source) => source.file === LOLA_128_KEY);
+        if (
+            width !== undefined &&
+            (!lolaInput ||
+                lolaInput.sha256 !==
+                    sha256(new Uint8Array(lola.values.buffer, lola.values.byteOffset, lola.values.byteLength)))
+        )
+            throw new Error("The native LOLA 128 ppd raster differs from the base revision's source.");
+        const calculation =
+            width === undefined
+                ? undefined
+                : {
+                      method: "smoothstep-geodesic-distance-to-regional-footprint",
+                      blendWidthMetres: width,
+                      footprintLOD: levels[0]!.minLOD,
+                      footprint: footprint.map(key),
+                      sources: [
+                          { id: "sldem2015", file: catalog.sldem.floatImage, sha256: catalog.sldem.sha256 },
+                          { id: "lola-ldem-128", file: LOLA_128_KEY, sha256: lolaInput!.sha256 },
+                      ],
+                  };
+        const regionalKeys = new Set([...inventory.values()].flat().map(key));
+        if (base.files.some(({ address, kind }) => kind === "elevation" && regionalKeys.has(key(address))))
+            throw new Error(`The ${region.id} footprint overlaps an elevation tile of base revision ${base.revision}.`);
 
         const regionalRevision = sha256(
             Buffer.from(
                 JSON.stringify({
-                    algorithm: "lunar-regional-v4",
+                    algorithm: calculation ? "lunar-regional-v5" : "lunar-regional-v4",
                     region: region.id,
                     baseRevision: base.revision,
                     sldem: catalog.sldem.sha256,
                     sources: catalog.receipts.map(({ file, sha256: checksum }) => [file, checksum]),
-                    referenceRadii: config.referenceRadii,
+                    referenceRadii: base.referenceRadii,
                     levels,
+                    calculation,
                 }),
             ),
         ).slice(0, 20);
@@ -818,16 +1046,36 @@ export async function buildLunarRegion(
             20,
         );
         const prefix = `datasets/moon/global-${revision}`;
+        const manifestPath = storagePath(outputRoot, `${prefix}/manifest.json`);
+        const setActive = async (): Promise<void> => {
+            if (activate)
+                await writeJson(storagePath(outputRoot, "catalog/latest-global.json"), { directory: prefix, revision });
+        };
+        const existing = await readFile(manifestPath, "utf8").catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+            return undefined;
+        });
+        if (existing !== undefined) {
+            const manifest = JSON.parse(existing) as IGlobalManifest;
+            if (manifest.revision !== revision || manifest.status !== "verified")
+                throw new Error(`Conflicting manifest at ${manifestPath}.`);
+            await setActive();
+            log(`${region.name}: reuse verified revision ${revision}.`);
+            return { directory: prefix, manifest };
+        }
         const comparisons: Record<string, number[]> = {};
 
-        const buildTile = async (address: ITileAddress, upTo: number, sourceId: string): Promise<IRegionalTile | undefined> => {
+        const buildTile = async (address: ITileAddress, upTo: number, sourceId: string): Promise<IRegionalTile> => {
             // The tile reads the cascade from its own source down: finer sources have no part in it.
             const own = cascade.slice(0, upTo + 1).reverse();
+            const sldemBlend = blendForTile?.(address);
             // On the first level of a regional source, where it has its own data, its heights against the source below.
-            const compared = upTo > 0 && address.lod === levels[upTo]!.minLOD ? (comparisons[sourceId] ??= []) : undefined;
+            const compared =
+                upTo > 0 && address.lod === levels[upTo]!.minLOD ? (comparisons[sourceId] ??= []) : undefined;
             const heights = new Float32Array(SIDE * SIDE),
                 direction = { x: 0, y: 0, z: 0 };
             let covered = 0,
+                modifiedSamples = 0,
                 minHeight = Infinity,
                 maxHeight = -Infinity;
             for (let row = 0; row <= TILE_SIZE; row++)
@@ -835,22 +1083,34 @@ export async function buildLunarRegion(
                     cubeTileDirection(address, column / TILE_SIZE, row / TILE_SIZE, direction);
                     const latitude = (Math.atan2(direction.z, Math.hypot(direction.x, direction.y)) * 180) / Math.PI;
                     const longitude = (Math.atan2(direction.y, direction.x) * 180) / Math.PI;
-                    const { height, weight } = cascadeHeight(own, lolaBase, 0, latitude, longitude);
-                    if (weight > 0) covered++;
+                    const blend = sldemBlend?.(direction, column / TILE_SIZE, row / TILE_SIZE) ?? 1;
+                    const { height, weight } = cascadeHeight(own, lolaBase, 0, latitude, longitude, blend);
+                    const control =
+                        blend < 1 && (upTo === 0 || weight !== 1)
+                            ? cascadeHeight(own, lolaBase, 0, latitude, longitude)
+                            : undefined;
+                    if ((control?.weight ?? weight) > 0) covered++;
                     if (compared && weight === 1)
                         compared.push(height - cascadeHeight(own, lolaBase, 1, latitude, longitude).height);
                     const value = rebaseRadialHeight(height, SOURCE_RADIUS, reference, direction);
                     heights[row * SIDE + column] = value;
+                    if (control !== undefined) {
+                        const [r, g, b] = terrariumPixel(Math.fround(value));
+                        const controlHeight = rebaseRadialHeight(control.height, SOURCE_RADIUS, reference, direction);
+                        const [rr, rg, rb] = terrariumPixel(Math.fround(controlHeight));
+                        if (r !== rr || g !== rg || b !== rb) modifiedSamples++;
+                    }
                     minHeight = Math.min(minHeight, value);
                     maxHeight = Math.max(maxHeight, value);
                 }
-            if (covered === 0) return undefined;
+            if (covered === 0) throw new Error(`${key(address)} has no native coverage in ${sourceId}.`);
             if (!Number.isFinite(minHeight) || !Number.isFinite(maxHeight))
                 throw new Error(`${key(address)} has a height without value.`);
             const rgba = encodeTerrariumGrid(createHeightGrid(SIDE, SIDE, heights));
             const png = await sharp(rgba.data, { raw: { width: SIDE, height: SIDE, channels: 4 } })
                 .png({ compressionLevel: 4 })
                 .toBuffer();
+            const provenance = modifiedSamples > 0 ? { kind: "calculated" as const, modifiedSamples } : undefined;
             const bytes = withPngText(
                 png,
                 "celestial-dem",
@@ -862,16 +1122,19 @@ export async function buildLunarRegion(
                     tile: { face: address.face, level: address.lod, x: address.x, y: address.y },
                     raster: { width: SIDE, height: SIDE, cellsPerSide: TILE_SIZE, registration: "shared-vertex-grid" },
                     heightReference: "radial-height-over-reference-surface",
-                    referenceRadii: config.referenceRadii,
+                    referenceRadii: base.referenceRadii,
                     heightEncoding: { type: "terrarium", unit: "m", formula: "R*256+G+B/256-32768", noData: "alpha=0" },
                     region: region.id,
                     source: sourceId,
                     cascade: own.map((source) => source.id).concat("lola-ldem-128"),
                     resampling: "bilinear",
+                    ...(provenance
+                        ? { provenance: { ...provenance, method: calculation!.method, blendWidthMetres: width } }
+                        : {}),
                 }),
             );
             const path = `elevation/${address.face}/${address.lod}/${address.x}/${address.y}.png`;
-            await atomicWrite(storagePath(root, `${prefix}/${path}`), bytes);
+            await atomicWrite(storagePath(outputRoot, `${prefix}/${path}`), bytes);
             return {
                 file: {
                     kind: "elevation",
@@ -885,29 +1148,21 @@ export async function buildLunarRegion(
                 },
                 source: sourceId,
                 coverage: covered / (SIDE * SIDE),
+                ...(provenance ? { provenance } : {}),
             };
         };
 
-        // The finest source first, on the tiles of its extent that hold its data; every shallower level, of that
-        // source or of a coarser one, on the parents of the level below it, so that each tile has its parent.
+        // The footprint comes from the original source coverage, independently of the blend applied to the heights.
         const tiles = new Map<string, IRegionalTile>();
-        let below: ITileAddress[] = [];
         for (let index = cascade.length - 1; index >= 0; index--) {
             const source = cascade[index]!;
             for (let lod = levels[index]!.maxLOD; lod >= levels[index]!.minLOD; lod--) {
-                const wanted =
-                    index === cascade.length - 1 && lod === levels[index]!.maxLOD
-                        ? addresses(sourceBounds(rasters.at(-1)!), lod)
-                        : [...new Map(below.map((address) => [key(parentAt(address, lod)), parentAt(address, lod)])).values()];
-                const level: ITileAddress[] = [];
-                for (const address of wanted) {
+                const level = inventory.get(lod)!;
+                for (const address of level) {
                     const tile = await buildTile(address, index, source.id);
-                    if (!tile) continue;
                     tiles.set(key(address), tile);
-                    level.push(address);
                 }
                 log(`${source.id}: level ${lod}, ${level.length} tiles.`);
-                below = level;
             }
         }
 
@@ -919,7 +1174,9 @@ export async function buildLunarRegion(
                 const other = neighbor ? tiles.get(key(neighbor.address)) : undefined;
                 if (!other || key(tile.file.address) >= key(other.file.address)) continue;
                 if (tile.file.borders[edge * 2] !== other.file.borders[((edge + 2) % 4) * 2])
-                    throw new Error(`Border mismatch between ${key(tile.file.address)} and ${key(other.file.address)}.`);
+                    throw new Error(
+                        `Border mismatch between ${key(tile.file.address)} and ${key(other.file.address)}.`,
+                    );
                 borderPairsVerified++;
             }
         // Each regional source against the source below it, where it has its own data: a vertical offset between them
@@ -946,7 +1203,7 @@ export async function buildLunarRegion(
         for (let index = 0; index < base.files.length; index++) {
             const file = base.files[index]!;
             const source = storagePath(root, `${pointer.directory}/${file.path}`),
-                destination = storagePath(root, `${prefix}/${file.path}`);
+                destination = storagePath(outputRoot, `${prefix}/${file.path}`);
             await mkdir(dirname(destination), { recursive: true });
             try {
                 await link(source, destination);
@@ -954,33 +1211,44 @@ export async function buildLunarRegion(
                 const code = (error as NodeJS.ErrnoException).code;
                 if (code === "EEXIST") continue;
                 if (code !== "EXDEV" && code !== "EPERM") throw error;
-                await copyFile(source, destination);
+                await atomicWrite(destination, await readFile(source));
             }
             if (index % 8192 === 8191) log(`Link base pyramid ${index + 1}/${base.files.length}`);
         }
         const generated = [...tiles.values()].map((tile) => tile.file).sort((a, b) => a.path.localeCompare(b.path));
         for (const file of generated) {
-            const path = storagePath(root, `${prefix}/${file.path}`);
+            const path = storagePath(outputRoot, `${prefix}/${file.path}`);
             if ((await stat(path)).size !== file.bytes || (await hashFile(path)) !== file.sha256)
                 throw new Error(`Invalid regional tile: ${file.path}`);
         }
-        const elevation = JSON.parse(await readFile(storagePath(root, `${pointer.directory}/elevation.json`), "utf8")) as {
+        const elevation = JSON.parse(
+            await readFile(storagePath(root, `${pointer.directory}/elevation.json`), "utf8"),
+        ) as {
             subtrees: unknown[];
         };
         elevation.subtrees = [
             ...elevation.subtrees,
-            ...generated.map(({ address }) => ({ face: address.face ?? 0, lod: address.lod, x: address.x, y: address.y, maxLOD: address.lod })),
+            ...generated.map(({ address }) => ({
+                face: address.face ?? 0,
+                lod: address.lod,
+                x: address.x,
+                y: address.y,
+                maxLOD: address.lod,
+            })),
         ];
-        await writeJson(storagePath(root, `${prefix}/elevation.json`), elevation);
-        await copyFile(storagePath(root, `${pointer.directory}/imagery.json`), storagePath(root, `${prefix}/imagery.json`));
+        await writeJson(storagePath(outputRoot, `${prefix}/elevation.json`), elevation);
+        await atomicWrite(
+            storagePath(outputRoot, `${prefix}/imagery.json`),
+            await readFile(storagePath(root, `${pointer.directory}/imagery.json`)),
+        );
         for (const refinement of base.refinements ?? [])
             if (refinement.id === "pgda81-south-polar-87s")
-                await copyFile(
-                    storagePath(root, `${pointer.directory}/shackleton.json`),
-                    storagePath(root, `${prefix}/shackleton.json`),
+                await atomicWrite(
+                    storagePath(outputRoot, `${prefix}/shackleton.json`),
+                    await readFile(storagePath(root, `${pointer.directory}/shackleton.json`)),
                 );
         const bytesWritten = generated.reduce((sum, file) => sum + file.bytes, 0);
-        await writeJson(storagePath(root, `${prefix}/${region.id}.json`), {
+        await writeJson(storagePath(outputRoot, `${prefix}/${region.id}.json`), {
             schema: LUNAR_REGIONAL_SCHEMA,
             id: region.id,
             name: region.name,
@@ -988,7 +1256,8 @@ export async function buildLunarRegion(
             baseRevision: base.revision,
             sourceRadius: SOURCE_RADIUS,
             verticalDatum:
-                "radial height above the reference surface of the revision; every source measures heights from the 1737.4 km sphere of MOON_ME_DE421; each source blends into the source below it over one sample of that source at the limit of its footprint; a gap inside the footprint takes the source below without a blend",
+                "radial height above the reference surface of the revision; every source measures heights from the 1737.4 km sphere of MOON_ME_DE421; a gap inside a source footprint takes the source below",
+            ...(calculation ? { calculation } : {}),
             sources: [
                 {
                     id: "sldem2015",
@@ -1022,6 +1291,7 @@ export async function buildLunarRegion(
                     coverage: tile.coverage,
                     minHeight: tile.file.minHeight,
                     maxHeight: tile.file.maxHeight,
+                    ...(tile.provenance ? { provenance: tile.provenance } : {}),
                 }))
                 .sort((a, b) => a.path.localeCompare(b.path)),
         });
@@ -1045,8 +1315,8 @@ export async function buildLunarRegion(
                 },
             ],
         };
-        await writeJson(storagePath(root, `${prefix}/manifest.json`), manifest);
-        await writeJson(storagePath(root, "catalog/latest-global.json"), { directory: prefix, revision });
+        await writeJson(manifestPath, manifest);
+        await setActive();
         log(
             `${region.name}: ${generated.length} tiles, levels ${Math.min(...levelsWritten)}-${Math.max(...levelsWritten)}, ` +
                 `${(bytesWritten / 1e6).toFixed(1)} MB, ${borderPairsVerified} borders verified; revision ${revision}`,

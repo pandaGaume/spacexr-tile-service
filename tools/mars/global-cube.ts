@@ -8,10 +8,17 @@ import { borderHashes } from "../lunar/global-kernel";
 import { renameDirectory, sha256, storagePath, writeJson } from "../lunar/storage";
 import { GlobalMola, MOLA_MAX_LOD } from "./global-mola";
 import type { IMarsImageryFile } from "./imagery/imagery-units";
-import { MARS_REGIONS, REGIONAL_SCHEMA } from "./regional-refinement";
+import {
+    MARS_REGIONS,
+    REGIONAL_SCHEMA,
+    type ICalculatedTileProvenance,
+    type IRefinementCalculation,
+} from "./regional-refinement";
 
 const TILE_SIZE = 256;
 const SIDE = TILE_SIZE + 1;
+const PROVENANCE_FILE = "provenance.json";
+const PROVENANCE_REF = "./provenance.json";
 export const MARS_2000: readonly [number, number, number] = [3396190, 3396190, 3376200];
 export const FRAME = "IAU_MARS";
 interface IRegionalTile {
@@ -26,12 +33,26 @@ interface IRegionalTile {
     path: string;
     bytes: number;
     sha256: string;
+    provenance?: ICalculatedTileProvenance;
 }
 
 interface IRegionalManifest {
     schema: string;
     region: string;
-    sources: Array<{ id: string; url?: string; credit?: string; resolutionMetres: number; tiles: IRegionalTile[] }>;
+    sources: Array<{
+        id: string;
+        url?: string;
+        credit?: string;
+        resolutionMetres: number;
+        calculation?: IRefinementCalculation;
+        tiles: IRegionalTile[];
+    }>;
+}
+
+interface IGlobalProvenance {
+    schema: "mars-global-provenance/1";
+    calculations: Record<string, IRefinementCalculation>;
+    tiles: Record<string, ICalculatedTileProvenance & { calculation: string }>;
 }
 
 /** One elevation tile of the global Mars tree. */
@@ -47,6 +68,8 @@ export interface IMarsGlobalFile {
     source: string;
     /** Part of the samples of the tile its own source covers. */
     coverage: number;
+    /** The calculation record for this path lives in the revision's provenance file. */
+    provenance?: { kind: "calculated"; ref: typeof PROVENANCE_REF };
     /**
      * Heights of a regional tile minus those of the deepest tile containing it, at the samples they share, in metres:
      * the median and the 95th percentile of the absolute difference.
@@ -80,6 +103,8 @@ export interface IMarsGlobalManifest {
         tiles: number;
     }>;
     files: IMarsGlobalFile[];
+    /** Calculation records, indexed by elevation tile path. */
+    provenance?: typeof PROVENANCE_FILE;
     /** Imagery of the revision, linked from the imagery revision `npm run mars -- imagery-moric` built last. */
     imagery?: {
         revision: string;
@@ -91,6 +116,16 @@ export interface IMarsGlobalManifest {
     };
     sharedBordersVerified: number;
     bytes: number;
+}
+
+/** Source overrides and destination for an immutable global Mars revision. */
+export interface IBuildGlobalMarsOptions {
+    /** Prefer this root when it contains a refinement manifest for a region. */
+    refinementRoot?: string;
+    /** Destination for the working files and completed revision. Defaults to the data root. */
+    outputRoot?: string;
+    /** Update the destination's latest-global pointer. Defaults to true. */
+    activate?: boolean;
 }
 
 /** Decoded heights of a Terrarium tile, row by row. */
@@ -137,6 +172,12 @@ async function compareWithParents(files: IMarsGlobalFile[], directory: string, g
                 differences.push(
                     own[row * scale * SIDE + col * scale]! - below[(offsetY + row) * SIDE + offsetX + col]!,
                 );
+        if (
+            (file.provenance || parent.provenance) &&
+            file.source === parent.source &&
+            differences.some((difference) => difference !== 0)
+        )
+            throw new Error(`Calculated refinement differs at shared samples of ${file.path} and ${parent.path}.`);
         const absolute = differences.map(Math.abs).sort((a, b) => a - b);
         const signed = [...differences].sort((a, b) => a - b);
         file.parentDifference = {
@@ -247,10 +288,71 @@ export function marsSubtrees(files: readonly Pick<IMarsGlobalFile, "address">[],
     return subtrees.sort((a, b) => a.lod - b.lod || a.face - b.face || a.y - b.y || a.x - b.x);
 }
 
-async function place(source: string, target: string): Promise<void> {
+async function place(source: string, target: string, verified: Buffer): Promise<void> {
     await mkdir(dirname(target), { recursive: true });
-    // Same volume: a hard link keeps one copy of the regional tiles on disk.
-    await link(source, target).catch(() => copyFile(source, target));
+    // On another volume, write the bytes already checked against the manifest.
+    await link(source, target).catch(() => writeFile(target, verified, { flag: "wx" }));
+}
+
+async function loadRegionalManifest(
+    root: string,
+    region: string,
+    refinementRoot: string | undefined,
+): Promise<{ manifest: IRegionalManifest; tileRoot: string }> {
+    const path = `datasets/mars/${region}/manifest.json`;
+    let tileRoot = root;
+    let override: string | undefined;
+    if (refinementRoot !== undefined) {
+        try {
+            override = await readFile(storagePath(refinementRoot, path), "utf8");
+            tileRoot = refinementRoot;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+    }
+    const content = override ?? (await readFile(storagePath(root, path), "utf8"));
+    const manifest = JSON.parse(content) as IRegionalManifest;
+    if (manifest.schema !== REGIONAL_SCHEMA || manifest.region !== region)
+        throw new Error(`Rebuild the ${region} refinement: npm run mars -- refine --region ${region}`);
+    return { manifest, tileRoot };
+}
+
+function checkTileProvenance(tile: IRegionalTile, provenance: ICalculatedTileProvenance): void {
+    const { hiriseOnly, mixed, fallbackOnly, modified } = provenance.samples;
+    const covered = hiriseOnly + mixed;
+    if (
+        provenance.kind !== "calculated" ||
+        [hiriseOnly, mixed, fallbackOnly, modified].some((count) => !Number.isSafeInteger(count) || count < 0) ||
+        covered + fallbackOnly !== SIDE * SIDE ||
+        covered / (SIDE * SIDE) !== tile.coverage ||
+        modified === 0 ||
+        modified > covered
+    )
+        throw new Error(`${tile.path} has invalid refinement provenance counts.`);
+}
+
+async function checkExistingProvenance(
+    target: string,
+    expected: Buffer,
+    files: readonly IMarsGlobalFile[],
+): Promise<void> {
+    const [sidecar, manifest] = await Promise.all([
+        readFile(resolve(target, PROVENANCE_FILE)),
+        readFile(resolve(target, "manifest.json"), "utf8").then(
+            (content) => JSON.parse(content) as IMarsGlobalManifest,
+        ),
+    ]);
+    const calculated = (records: readonly IMarsGlobalFile[]): string[] =>
+        records
+            .filter((file) => file.provenance?.kind === "calculated" && file.provenance.ref === PROVENANCE_REF)
+            .map((file) => file.path)
+            .sort();
+    if (
+        !sidecar.equals(expected) ||
+        manifest.provenance !== PROVENANCE_FILE ||
+        JSON.stringify(calculated(manifest.files)) !== JSON.stringify(calculated(files))
+    )
+        throw new Error(`Existing Mars revision in ${target} has different calculation provenance.`);
 }
 
 /** Tile list of the imagery of a global revision, beside its manifest. */
@@ -313,17 +415,26 @@ async function linkImagery(
     )
         throw new Error(`The imagery revision ${pointer.revision} is not verified.`);
     let next = 0;
-    const link = async (): Promise<void> => {
-        while (next < manifest.files.length) {
-            const file = manifest.files[next++]!;
-            const source = storagePath(root, `${pointer.directory}/${file.path}`);
-            const bytes = await readFile(source);
-            if (bytes.length !== file.bytes || sha256(bytes) !== file.sha256)
-                throw new Error(`${file.path} differs from its imagery manifest entry.`);
-            await place(source, resolve(work, file.path));
+    let failed = false;
+    const linkTiles = async (): Promise<void> => {
+        try {
+            while (!failed && next < manifest.files.length) {
+                const file = manifest.files[next++]!;
+                const source = storagePath(root, `${pointer.directory}/${file.path}`);
+                const bytes = await readFile(source);
+                if (bytes.length !== file.bytes || sha256(bytes) !== file.sha256)
+                    throw new Error(`${file.path} differs from its imagery manifest entry.`);
+                await place(source, storagePath(work, file.path), bytes);
+            }
+        } catch (error) {
+            failed = true;
+            throw error;
         }
     };
-    await Promise.all(Array.from({ length: 16 }, link));
+    // Wait for in-flight writes before the caller can remove an incomplete work directory.
+    const results = await Promise.allSettled(Array.from({ length: 16 }, linkTiles));
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
     await copyFile(storagePath(root, `${pointer.directory}/imagery.json`), resolve(work, "imagery.json"));
     const lines = manifest.files
         .map((file) => `${file.path.replace(/^imagery\//, "").replace(/\.webp$/, "")} ${file.bytes} ${file.sha256}\n`)
@@ -359,27 +470,26 @@ async function linkImagery(
  * Builds an immutable global revision of Mars on the cube index: MOLA MEGR 16 ppd everywhere down to level 4, then the
  * sources of every region of {@link MARS_REGIONS} on their own levels, in one tree with a single URL template. Heights
  * are radial above the Mars 2000 ellipsoid in every source. Writes `datasets/mars/global-<revision>/` with its
- * `elevation.json` descriptor and manifest, then `catalog/latest-global.json`.
+ * `elevation.json` descriptor and manifest, then `catalog/latest-global.json` when activated.
  *
  * @param root - Mars data directory holding the MOLA source and the regional refinements.
+ * @param options - Optional regional input override, revision output root and activation policy.
  */
-export async function buildGlobalMars(root: string): Promise<string> {
+export async function buildGlobalMars(root: string, options: IBuildGlobalMarsOptions = {}): Promise<string> {
     const mola = new GlobalMola(root);
     if (!(await mola.available())) throw new Error("The MOLA MEGR 16 ppd raster is missing under sources/mola/meg016.");
     const regions = await Promise.all(
-        MARS_REGIONS.map(async (region) => {
-            const manifest = JSON.parse(
-                await readFile(storagePath(root, `datasets/mars/${region.id}/manifest.json`), "utf8"),
-            ) as IRegionalManifest;
-            if (manifest.schema !== REGIONAL_SCHEMA || manifest.region !== region.id)
-                throw new Error(`Rebuild the ${region.id} refinement: npm run mars -- refine --region ${region.id}`);
-            return { region, manifest };
-        }),
+        MARS_REGIONS.map(async (region) => ({
+            region,
+            ...(await loadRegionalManifest(root, region.id, options.refinementRoot)),
+        })),
     );
 
-    const work = storagePath(root, `work/mars-global-${randomUUID()}`);
+    const outputRoot = options.outputRoot ?? root;
+    const work = storagePath(outputRoot, `work/mars-global-${randomUUID()}`);
     const files: IMarsGlobalFile[] = [];
     const sources: IMarsGlobalManifest["sources"] = [];
+    const provenance: IGlobalProvenance = { schema: "mars-global-provenance/1", calculations: {}, tiles: {} };
     let built = false;
     try {
         let molaTiles = 0;
@@ -416,7 +526,7 @@ export async function buildGlobalMars(root: string): Promise<string> {
         console.log(`MOLA: ${molaTiles} tiles, levels 0-${MOLA_MAX_LOD}.`);
 
         const taken = new Set(files.map((file) => key(file.address)));
-        for (const { region, manifest } of regions)
+        for (const { region, manifest, tileRoot } of regions)
             for (const { id } of region.sources) {
                 const source = manifest.sources.find((candidate) => candidate.id === id);
                 if (!source) throw new Error(`The ${region.id} manifest has no ${id} source.`);
@@ -426,16 +536,25 @@ export async function buildGlobalMars(root: string): Promise<string> {
                         throw new Error(`${id} tile ${key(address)} overlaps the global levels.`);
                     if (taken.has(key(address)))
                         throw new Error(`${id} tile ${key(address)} is already taken by another source.`);
-                    const file = storagePath(root, tile.path);
+                    const file = storagePath(tileRoot, tile.path);
                     const png = await readFile(file);
                     if (png.length !== tile.bytes || sha256(png) !== tile.sha256)
                         throw new Error(`${tile.path} differs from its ${region.id} manifest entry.`);
                     // A tile with none of its own data would hide the source below it.
                     if (tile.coverage === undefined)
                         throw new Error(`${tile.path} has no coverage: rebuild the ${region.id} refinement.`);
-                    if (tile.coverage === 0) throw new Error(`${tile.path} holds no sample of ${id}.`);
+                    if (!(tile.coverage > 0 && tile.coverage <= 1))
+                        throw new Error(`${tile.path} has invalid coverage for ${id}.`);
                     const path = `elevation/${key(address)}.png`;
-                    await place(file, resolve(work, path));
+                    if (tile.provenance) {
+                        if (!source.calculation)
+                            throw new Error(`${tile.path} has no matching refinement calculation.`);
+                        checkTileProvenance(tile, tile.provenance);
+                        const calculation = `${region.id}/${id}`;
+                        provenance.calculations[calculation] = source.calculation;
+                        provenance.tiles[path] = { ...tile.provenance, calculation };
+                    }
+                    await place(file, resolve(work, path), png);
                     files.push({
                         kind: "elevation",
                         address,
@@ -444,6 +563,7 @@ export async function buildGlobalMars(root: string): Promise<string> {
                         sha256: tile.sha256,
                         source: id,
                         coverage: tile.coverage,
+                        ...(tile.provenance ? { provenance: { kind: "calculated", ref: PROVENANCE_REF } } : {}),
                         ...(await inspect(png)),
                     });
                     taken.add(key(address));
@@ -470,10 +590,17 @@ export async function buildGlobalMars(root: string): Promise<string> {
         await compareWithParents(files, work, MOLA_MAX_LOD);
         files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
         const listed = [...files, ...(imagery?.files ?? [])];
-        const revision = sha256(Buffer.from(listed.map((file) => `${file.path} ${file.sha256}`).join("\n"))).slice(
-            0,
-            20,
-        );
+        const identity = listed.map((file) => `${file.path} ${file.sha256}`);
+        let provenanceBytes: Buffer | undefined;
+        if (Object.keys(provenance.tiles).length) {
+            provenance.tiles = Object.fromEntries(
+                files.filter((file) => file.provenance).map((file) => [file.path, provenance.tiles[file.path]!]),
+            );
+            provenanceBytes = Buffer.from(JSON.stringify(provenance, null, 2) + "\n");
+            identity.push(`${PROVENANCE_FILE} ${sha256(provenanceBytes)}`);
+            await writeFile(resolve(work, PROVENANCE_FILE), provenanceBytes);
+        }
+        const revision = sha256(Buffer.from(identity.join("\n"))).slice(0, 20);
         const subtrees = marsSubtrees(files, MOLA_MAX_LOD);
         await writeJson(resolve(work, "elevation.json"), {
             scheme: "spacexr-cube-equiangular/1",
@@ -501,6 +628,7 @@ export async function buildGlobalMars(root: string): Promise<string> {
             createdAt: new Date().toISOString(),
             sources,
             files,
+            ...(provenanceBytes ? { provenance: PROVENANCE_FILE } : {}),
             ...(imagery ? { imagery: imagery.imagery } : {}),
             sharedBordersVerified,
             bytes: listed.reduce((sum, file) => sum + file.bytes, 0),
@@ -509,20 +637,25 @@ export async function buildGlobalMars(root: string): Promise<string> {
         built = true;
 
         const directory = `datasets/mars/global-${revision}`;
-        const target = storagePath(root, directory);
+        const target = storagePath(outputRoot, directory);
         if (
             await stat(target).then(
                 () => true,
-                () => false,
+                (error: NodeJS.ErrnoException) => {
+                    if (error.code !== "ENOENT") throw error;
+                    return false;
+                },
             )
         ) {
+            if (provenanceBytes) await checkExistingProvenance(target, provenanceBytes, files);
             console.log(`Revision ${revision} already exists; nothing written.`);
             await rm(work, { recursive: true, force: true });
         } else {
             await mkdir(dirname(target), { recursive: true });
             await renameDirectory(work, target);
         }
-        await writeJson(storagePath(root, "catalog/latest-global.json"), { directory, revision });
+        if (options.activate !== false)
+            await writeJson(storagePath(outputRoot, "catalog/latest-global.json"), { directory, revision });
         console.log(
             `Global Mars ${revision}: ${files.length} tiles, ${subtrees.length} subtrees, ` +
                 `${sharedBordersVerified} shared borders verified, ${(manifest.bytes / 1e6).toFixed(1)} MB.`,
