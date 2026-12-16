@@ -1,7 +1,5 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { resolve } from "node:path";
-import { createJezeroServer } from "./mars/jezero-server";
-import { createGlobalServer } from "./lunar/global-server";
+import { createServer } from "node:http";
+import { createBodyRouter } from "./tile-bodies";
 
 const PAGE = `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>SpaceXR Tile Service</title><style>body{max-width:850px;margin:32px auto;padding:0 20px;background:#101827;color:#e6edf5;font:16px system-ui}section{padding:20px;background:#192538;border-radius:12px;margin:20px 0}a{color:#9dd2ff}code{color:#d5e6f7}</style>
@@ -9,16 +7,6 @@ const PAGE = `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="v
 <section><h2>Lune</h2><p><a href="/moon/">Ouvrir l’aperçu lunaire</a></p><p><a href="/moon/manifest.json">Manifeste</a> · <a href="/moon/elevation.json">Descripteur DEM</a> · <a href="/moon/imagery.json">Descripteur imagerie</a></p></section>
 <section><h2>Mars</h2><p><a href="/mars/">Ouvrir l’aperçu du cratère Jezero</a></p><p><a href="/mars/manifest.json">Manifeste Jezero</a></p></section>
 <p>Les chemins d’API commencent par <code>/moon/</code> ou <code>/mars/</code>. Chaque corps conserve son manifeste, ses métadonnées et son schéma de tuiles.</p></html>`;
-
-function routeTo(server: NodeJS.EventEmitter, prefix: string, request: IncomingMessage, response: ServerResponse): boolean {
-    const original = request.url ?? "/";
-    const pathname = original.split("?", 1)[0] ?? "/";
-    if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) return false;
-    const stripped = original.slice(prefix.length);
-    request.url = stripped.startsWith("/") ? stripped : `/${stripped}`;
-    server.emit("request", request, response);
-    return true;
-}
 
 const [command, ...args] = process.argv.slice(2);
 if (command !== "serve") throw new Error("Usage: npm run tiles:serve -- [--moon-root DIRECTORY] [--mars-root DIRECTORY] [--port PORT]");
@@ -34,14 +22,13 @@ for (let index = 0; index < args.length; index += 2) {
 }
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
 
-const moon = createGlobalServer(resolve(moonRoot), "/moon");
-const mars = createJezeroServer(resolve(marsRoot));
+const bodies = createBodyRouter({ moon: moonRoot, mars: marsRoot });
 const server = createServer((request, response) => {
     const pathname = request.url?.split("?", 1)[0] ?? "/";
     if (pathname === "/") {
         response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
         response.end(request.method === "HEAD" ? undefined : PAGE);
-    } else if (!routeTo(moon, "/moon", request, response) && !routeTo(mars, "/mars", request, response)) {
+    } else if (!bodies(request, response)) {
         response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" }).end("Unknown tile set");
     }
 });

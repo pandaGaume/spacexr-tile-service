@@ -2,7 +2,7 @@ import { readFile, readdir, stat, unlink } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import sharp from "sharp";
 import { fromFile } from "geotiff";
-import { createHeightGrid, encodeTerrariumGrid, terrariumPixel } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid, terrariumPixel } from "@spacexr/terrain-core/dem";
 import { cubeFaceCoordinates, cubeFaceDirection, type CubeFace } from "@spacexr/tiles/cube";
 import { atomicWrite, hashFile, sha256, writeJson } from "../lunar/storage";
 import { loadMolaRadius16, MOLA_MAX_LOD } from "./global-mola";

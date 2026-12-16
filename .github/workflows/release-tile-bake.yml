@@ -1,0 +1,89 @@
+name: release-tile-bake
+
+# Publishes @spacexr/tile-bake (packages/tile-bake), the bake shared by the tile service and GeoModels Studio, as a
+# private package of the @spacexr npm organisation, then creates the GitHub release. Triggered by a tag
+# tile-bake-v<version>, where <version> is the version of packages/tile-bake/package.json. The published folder is
+# packages/tile-bake/dist, written by its build.
+
+on:
+    push:
+        tags: ["tile-bake-v*"]
+
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+            id-token: write
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: 22.x
+                  registry-url: https://registry.npmjs.org
+                  cache: npm
+
+            - name: Upgrade npm for trusted publishing
+              run: npm install -g npm@^11
+
+            - name: Check that the tag names the version of the package
+              run: |
+                  version="$(node -p "require('./packages/tile-bake/package.json').version")"
+                  if [ "${GITHUB_REF_NAME}" != "tile-bake-v${version}" ]; then
+                    echo "::error::The tag ${GITHUB_REF_NAME} does not match packages/tile-bake/package.json (${version})."
+                    exit 1
+                  fi
+
+            # @spacexr/terrain-core is a private package: installing it needs a read-only npm token of the @spacexr
+            # organisation, given to this step alone so that it never replaces trusted publishing.
+            - name: Install
+              env:
+                  NODE_AUTH_TOKEN: ${{ secrets.SPACEXR_NPM_READ_TOKEN_CI }}
+              run: |
+                  if [ -z "${NODE_AUTH_TOKEN}" ]; then
+                    echo "::error::The secret SPACEXR_NPM_READ_TOKEN_CI, a read-only npm token of the @spacexr organisation, is missing."
+                    exit 1
+                  fi
+                  npm ci
+
+            - name: Test
+              run: npm test
+
+            - name: Build the package
+              run: node packages/tile-bake/build.mjs
+
+            - name: Check that the package loads
+              run: node --input-type=module -e "const m = await import('./packages/tile-bake/dist/index.js'); if (!m.openLayer) process.exit(1);"
+
+            # The first version of the package was published by hand; trusted publishing must be configured for it on
+            # npm, with this file as the workflow.
+            # A version already on npm is skipped, and the GitHub release is still created.
+            - name: Publish the version if it is not on npm yet
+              env:
+                  # npm refuses provenance from a private repository, and the attestation would enter a public transparency
+                  # log, so provenance is turned off.
+                  NPM_CONFIG_PROVENANCE: "false"
+                  NPM_READ_TOKEN: ${{ secrets.SPACEXR_NPM_READ_TOKEN_CI }}
+              run: |
+                  name="$(node -p "require('./packages/tile-bake/package.json').name")"
+                  version="$(node -p "require('./packages/tile-bake/package.json').version")"
+                  if NODE_AUTH_TOKEN="${NPM_READ_TOKEN}" npm view "${name}@${version}" version > /dev/null 2>&1; then
+                    echo "${name}@${version} is already on npm; nothing to publish."
+                  else
+                    npm publish ./packages/tile-bake/dist --access restricted
+                  fi
+
+            - name: Dump npm debug logs on failure
+              if: failure()
+              run: |
+                  npm --version
+                  npm config list
+                  for f in "$HOME"/.npm/_logs/*.log; do
+                    [ -f "$f" ] || continue
+                    echo "----- $f -----"
+                    cat "$f"
+                  done
+
+            - uses: softprops/action-gh-release@v3
+              with:
+                  generate_release_notes: true

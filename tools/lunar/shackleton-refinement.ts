@@ -2,7 +2,7 @@ import { copyFile, mkdir, link, readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import sharp from "sharp";
 import { fromFile } from "geotiff";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
 import { cubeTileDirection, cubeTileNeighbor, CubeFace } from "@spacexr/tiles/cube";
 import { ReferenceSurface } from "@spacexr/tiles/surface";
 import { TileNeighbor, type ITileAddress } from "@spacexr/tiles/addressing";
@@ -360,7 +360,7 @@ export async function buildShackletonRefinement(
                     schema: "spacexr-dem-tile/1",
                     body: "Moon",
                     frame: "MOON_ME_DE421",
-                    tileMatrixSet: "spacexr-cube-equiangular/1",
+                    tileMatrixSet: "spacexr-cube-equiangular/v1",
                     tile: { face: address.face, level: address.lod, x: address.x, y: address.y },
                     raster: {
                         width: TILE_SIZE + 1,

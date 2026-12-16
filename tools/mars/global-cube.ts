@@ -603,7 +603,7 @@ export async function buildGlobalMars(root: string, options: IBuildGlobalMarsOpt
         const revision = sha256(Buffer.from(identity.join("\n"))).slice(0, 20);
         const subtrees = marsSubtrees(files, MOLA_MAX_LOD);
         await writeJson(resolve(work, "elevation.json"), {
-            scheme: "spacexr-cube-equiangular/1",
+            scheme: "spacexr-cube-equiangular/v1",
             body: "Mars",
             frame: FRAME,
             referenceRadii: MARS_2000,

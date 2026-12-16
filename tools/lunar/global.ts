@@ -272,7 +272,7 @@ export async function buildGlobalMoon(
             };
             for (const content of ["elevation", "imagery"] as const) {
                 const descriptor: ICelestialDataset = {
-                    scheme: "spacexr-cube-equiangular/1",
+                    scheme: "spacexr-cube-equiangular/v1",
                     body: "Moon",
                     frame: manifest.frame,
                     referenceRadii: manifest.referenceRadii,

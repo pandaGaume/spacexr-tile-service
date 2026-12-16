@@ -1,7 +1,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import sharp from "sharp";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
 import { cubeTileDirection } from "@spacexr/tiles/cube";
 import { ReferenceSurface } from "@spacexr/tiles/surface";
 import { assertValidTileAddress, type ITileAddress } from "@spacexr/tiles/addressing";
@@ -283,7 +283,7 @@ async function generateComparisonTile(
             schema: "spacexr-dem-tile/1",
             body: "Moon",
             frame: "MOON_ME_DE421",
-            tileMatrixSet: "spacexr-cube-equiangular/1",
+            tileMatrixSet: "spacexr-cube-equiangular/v1",
             tile: address,
             variant,
             sourceFrame: "MOON_ME_DE421",

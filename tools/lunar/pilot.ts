@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { fromArrayBuffer } from "geotiff";
 import { SolarSystemBodies } from "@spacexr/celestial-core/catalog";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
 import { cubeTileDirection, type ICelestialDataset } from "@spacexr/tiles/cube";
 import { ReferenceSurface } from "@spacexr/tiles/surface";
 import type { ITileAddress } from "@spacexr/tiles/addressing";
@@ -328,7 +328,7 @@ async function generatePilot(
         ["imagery", "global-imagery", "webp"],
     ] as const) {
         const descriptor: ICelestialDataset = {
-            scheme: "spacexr-cube-equiangular/1",
+            scheme: "spacexr-cube-equiangular/v1",
             body: "Moon",
             frame: config.frame,
             referenceRadii: config.referenceRadii,

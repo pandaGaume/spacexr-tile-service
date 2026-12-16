@@ -32,24 +32,27 @@
     "admin:build": "node scripts/build.mjs",
     "lunar": "tsx tools/lunar/main.ts",
     "mars": "tsx tools/mars/main.ts",
-    "tiles:serve": "tsx tools/tile-server.ts serve"
+    "tiles:serve": "tsx tools/tile-server.ts serve",
+    "tiles:mcp": "tsx tools/mcp/main.ts"
   },
   "dependencies": {
+    "@cyanmycelium/mcp-broker-provider": "0.5.0",
+    "@cyanmycelium/mcp-core": "1.6.0",
     "@cyanmycelium/protobuf": "file:../cyan-protobuf/packages/protobuf",
     "@gltf-transform/core": "4.5.1",
     "@gltf-transform/functions": "4.5.1",
+    "@napi-rs/canvas": "1.2.1",
     "@sinclair/typebox": "0.34.52",
-    "@spacexr/3d-tiles-core": "file:../3d-tiles-core/node/packages/core",
-    "@spacexr/3d-tiles-runtime": "file:../3d-tiles-core/node/packages/runtime",
-    "@spacexr/celestial-core": "file:../celestial-core",
-    "@spacexr/dem": "file:../terrain-core/packages/dem",
-    "@spacexr/geodesy": "0.4.0",
-    "@spacexr/raster": "file:../terrain-core/packages/raster",
-    "@spacexr/tiles": "file:../spacexr-tiling/packages/tiles",
+    "@spacexr/3d-tiles-core": "0.1.0",
+    "@spacexr/3d-tiles-runtime": "0.1.0",
+    "@spacexr/celestial-core": "0.1.0",
+    "@spacexr/geodesy": "0.6.0",
+    "@spacexr/quantia": "0.1.1",
+    "@spacexr/terrain-core": "0.1.0",
+    "@spacexr/tiles": "0.2.0",
     "aws4fetch": "1.0.20",
     "geotiff": "3.0.5",
     "gl-matrix": "3.4.4",
-    "quantia": "file:../quantia",
     "sharp": "0.35.5",
     "yaml": "^2.8.0"
   },
@@ -73,10 +76,9 @@
   },
   "overrides": {
     "vite": "8.3.1",
-    "quantia": "$quantia",
+    "@spacexr/quantia": "$@spacexr/quantia",
     "@spacexr/geodesy": "$@spacexr/geodesy",
     "@spacexr/3d-tiles-core": "$@spacexr/3d-tiles-core",
-    "@spacexr/tiles": "$@spacexr/tiles",
-    "@spacexr/raster": "$@spacexr/raster"
+    "@spacexr/tiles": "$@spacexr/tiles"
   }
 }

@@ -11,7 +11,7 @@ const declaration = (): IDatasetDraftInput => ({
     bodyId: "moon",
     source: { url: "https://trek.nasa.gov/moon/", attribution: "NASA / LOLA", notes: "Unpublished declaration" },
     descriptor: {
-        scheme: "spacexr-cube-equiangular/1",
+        scheme: "spacexr-cube-equiangular/v1",
         body: "Moon",
         frame: "MOON_ME",
         referenceRadii: [1737400, 1737400, 1737400],

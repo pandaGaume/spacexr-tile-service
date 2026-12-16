@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { fromArrayBuffer } from "geotiff";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
 import { encodeFloat32Dem, validateManifest } from "@spacexr-service/tile2d-core";
 import type { ITile2DManifest } from "@spacexr-service/shared";
 import { digest, saveObject, uploadPublication, type IPublicationObject } from "./common";

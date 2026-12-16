@@ -1,7 +1,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
 import { atomicWrite, sha256, storagePath, writeJson } from "./storage";
 import {
     borderHashes,

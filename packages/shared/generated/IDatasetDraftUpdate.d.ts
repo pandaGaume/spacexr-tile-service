@@ -12,7 +12,7 @@ export interface IDatasetDraftUpdate {
   descriptor: ICubeDatasetDescriptor;
 }
 export interface ICubeDatasetDescriptor {
-  scheme: "spacexr-cube-equiangular/1";
+  scheme: "spacexr-cube-equiangular/v1" | "spacexr-cube-equiangular/1";
   body: string;
   frame: string;
   frameVersion?: string;
