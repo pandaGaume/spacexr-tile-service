@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import sharp from "sharp";
 import { fromFile } from "geotiff";
-import { createHeightGrid, encodeTerrariumGrid, terrariumPixel } from "@spacexr/dem";
+import { createHeightGrid, encodeTerrariumGrid, terrariumPixel } from "@spacexr/terrain-core/dem";
 import { cubeFaceCoordinates, cubeTileDirection, cubeTileNeighbor } from "@spacexr/tiles/cube";
 import { ReferenceSurface } from "@spacexr/tiles/surface";
 import { TileNeighbor, type ITileAddress } from "@spacexr/tiles/addressing";
