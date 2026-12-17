@@ -66,7 +66,7 @@ Machine cloud Linux, Node 22 : lecture des sources 1,5 s, découpe et encodage 7
 
 ## Vérifications
 
-- `tests/earth-vectors.test.ts` : encodage MVT relu avec cyan-protobuf, identifiants de Hilbert, archive relue entièrement avec et sans répertoires feuilles, découpe (marges, sens des anneaux, niveaux d'entrée, accord aux bords), lecture du GeoJSON, service par plages.
+- `tests/earth-vectors.test.ts` : encodage MVT relu avec `@cyanmycelium/protobuf` (dépendance npm), identifiants de Hilbert, archive relue entièrement avec et sans répertoires feuilles, découpe (marges, sens des anneaux, niveaux d'entrée, accord aux bords), lecture du GeoJSON, service par plages.
 - Hors dépôt, le 16 décembre 2026 : les tuiles encodées sont relues à l'identique par `@mapbox/vector-tile`, les archives par la bibliothèque `pmtiles` de référence (en-tête, métadonnées, tuiles, répertoires feuilles), et les identifiants concordent avec `zxyToTileId`. Comparaison visuelle avec une archive tippecanoe 2.82 des mêmes sources sur six tuiles des niveaux 0 à 8 : mêmes tracés.
 
 ## Limites
