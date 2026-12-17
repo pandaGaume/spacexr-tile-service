@@ -25,7 +25,14 @@ const DEFAULT_MARS_ROOT = process.env.MARS_DATA_ROOT ?? "F:/MarsData";
 const PREFIX = "cube";
 const BUCKET = "planetary-tiles";
 
-function parseArgs(): { moonRoot: string; marsRoot: string; bucket: string; concurrency: number; dryRun: boolean } {
+function parseArgs(): {
+    moonRoot: string;
+    marsRoot: string;
+    bucket: string;
+    concurrency: number;
+    dryRun: boolean;
+    only: "moon" | "mars" | undefined;
+} {
     const values = new Map<string, string>();
     const rawArgs = process.argv.slice(2);
     const dryRun = rawArgs.includes("--dry-run");
@@ -41,7 +48,10 @@ function parseArgs(): { moonRoot: string; marsRoot: string; bucket: string; conc
     if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)) throw new Error("Invalid R2 bucket name.");
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32)
         throw new Error("Concurrency must be an integer from 1 to 32.");
+    const only = values.get("--only");
+    if (only !== undefined && only !== "moon" && only !== "mars") throw new Error("--only takes moon or mars.");
     return {
+        only,
         moonRoot: resolve(values.get("--moon-root") ?? DEFAULT_MOON_ROOT),
         marsRoot: resolve(values.get("--mars-root") ?? DEFAULT_MARS_ROOT),
         bucket,
@@ -351,9 +361,12 @@ async function main(): Promise<void> {
     const runDirectory = resolve(".local/r2-cube");
     await mkdir(runDirectory, { recursive: true });
     const objects = new Map<string, IObject>();
-    const moon = await collectMoon(moonRoot, objects);
-    const mars = await collectMars(marsRoot, objects, resolve(runDirectory, "staging"));
-    const marsGlobal = await collectMarsGlobal(marsRoot, objects);
+    // A body left out with --only is still read, for the catalog, but none of its objects is sent.
+    const skipped = new Map<string, IObject>();
+    const moon = await collectMoon(moonRoot, options.only === "mars" ? skipped : objects);
+    const marsObjects = options.only === "moon" ? skipped : objects;
+    const mars = await collectMars(marsRoot, marsObjects, resolve(runDirectory, "staging"));
+    const marsGlobal = await collectMarsGlobal(marsRoot, marsObjects);
     const indexPath = resolve(runDirectory, "cube-catalog.json");
     await writeFile(
         indexPath,
@@ -415,10 +428,15 @@ async function main(): Promise<void> {
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const queue = Array.from(objects.values()).filter((object) => {
+    const remaining = Array.from(objects.values()).filter((object) => {
         const previous = completed.get(object.key);
         return !previous || previous.bytes !== object.bytes || previous.modified !== object.modified;
     });
+    // The pointers to the latest revisions and the catalog go once every tile is in place: a client that follows them
+    // never reads a revision still being sent.
+    const isPointer = (object: IObject): boolean => object.key === "cube/catalog.json" || object.key.includes("/catalog/");
+    const queue = remaining.filter((object) => !isPointer(object));
+    const pointers = remaining.filter(isPointer);
     const totalBytes = Array.from(objects.values()).reduce((sum, object) => sum + object.bytes, 0);
     console.log(
         `R2 publication: ${options.bucket}/cube, ${objects.size} objects, ${(totalBytes / 1e9).toFixed(2)} GB.`,
@@ -427,7 +445,9 @@ async function main(): Promise<void> {
         `Moon: ${moon.tiles} tiles at revision ${moon.revision}. Mars: ${mars.tiles} tiles (${mars.sources.join(", ")}).`,
     );
     if (marsGlobal) console.log(`Mars global: ${marsGlobal.tiles} tiles at revision ${marsGlobal.revision}.`);
-    console.log(`Uploading ${queue.length} remaining objects with concurrency ${options.concurrency}.`);
+    console.log(
+        `Uploading ${queue.length} remaining objects with concurrency ${options.concurrency}, then ${pointers.length} pointers.`,
+    );
     if (options.dryRun) {
         for (const object of Array.from(objects.values()).slice(0, 12))
             console.log(`${object.key} (${object.bytes} bytes)`);
@@ -469,6 +489,12 @@ async function main(): Promise<void> {
             }
         });
         await Promise.all(workers);
+        await flush();
+        if (!failure)
+            for (const object of pointers) {
+                await uploadWithRetry(localUploader.baseUrl, localUploader.token, object);
+                pendingLines.push(JSON.stringify({ key: object.key, bytes: object.bytes, modified: object.modified }));
+            }
         await flush();
     } finally {
         await stopLocalUploader(localUploader.child, localUploader.configPath);

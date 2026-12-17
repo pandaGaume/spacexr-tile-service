@@ -10,6 +10,7 @@ import { createGlobalServer, loadGlobalManifest } from "./global-server";
 import { importShackletonSources } from "./shackleton-source";
 import { buildShackletonRefinement } from "./shackleton-refinement";
 import { importSLDEM2015 } from "./sldem2015";
+import { buildLunarRegion, importLunarRegion, lunarRegion, LUNAR_REGIONS } from "./regional-refinement";
 
 /** Small explicit command surface: imports and cloud publication are separate operations. */
 async function main(): Promise<void> {
@@ -20,18 +21,33 @@ async function main(): Promise<void> {
     let polarMaxLOD = 11;
     let workers = 8;
     let dem: PolarProduct = "trek";
-    for (let i = 0; i < args.length; i += 2) {
+    let region = LUNAR_REGIONS[0]!.id;
+    let baseRevision: string | undefined;
+    let outputRoot: string | undefined;
+    let activate: boolean | undefined;
+    for (let i = 0; i < args.length;) {
+        if (command === "region-refine" && args[i] === "--no-activate") {
+            activate = false;
+            i++;
+            continue;
+        }
         if (args[i] === "--root" && args[i + 1]) root = args[i + 1]!;
+        else if (args[i] === "--region" && args[i + 1]) region = args[i + 1]!;
         else if (args[i] === "--port" && args[i + 1]) port = Number(args[i + 1]);
         else if (args[i] === "--max-lod" && args[i + 1]) maxLOD = Number(args[i + 1]);
         else if (args[i] === "--workers" && args[i + 1]) workers = Number(args[i + 1]);
         else if (args[i] === "--polar-max-lod" && args[i + 1]) polarMaxLOD = Number(args[i + 1]);
         else if (args[i] === "--dem" && (args[i + 1] === "pgda-site04" || args[i + 1] === "trek"))
             dem = args[i + 1] as PolarProduct;
+        else if (command === "region-refine" && args[i] === "--base-revision" && args[i + 1])
+            baseRevision = args[i + 1];
+        else if (command === "region-refine" && args[i] === "--output-root" && args[i + 1])
+            outputRoot = resolve(args[i + 1]!);
         else
             throw new Error(
-                "Expected --root DIRECTORY, --port PORT, --dem pgda-site04|trek, --max-lod LEVEL or --workers COUNT",
+                "Expected --root DIRECTORY, --port PORT, --dem pgda-site04|trek, --max-lod LEVEL, --workers COUNT, --region ID, --base-revision REVISION, --output-root DIRECTORY or --no-activate",
             );
+        i += 2;
     }
     root = resolve(root);
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
@@ -43,10 +59,38 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(imported, null, 2));
     } else if (command === "shackleton-refine") {
         const result = await buildShackletonRefinement(root, console.log, polarMaxLOD);
-        console.log(JSON.stringify({ directory: result.directory, revision: result.manifest.revision, files: result.manifest.files.length }, null, 2));
+        console.log(
+            JSON.stringify(
+                {
+                    directory: result.directory,
+                    revision: result.manifest.revision,
+                    files: result.manifest.files.length,
+                },
+                null,
+                2,
+            ),
+        );
     } else if (command === "sldem-import") {
         const receipts = await importSLDEM2015(root, console.log);
-        console.log(JSON.stringify({ regions: receipts.length, lazyFloatImageBytes: receipts.reduce((sum, item) => sum + item.floatImageBytes, 0) }, null, 2));
+        console.log(
+            JSON.stringify(
+                {
+                    regions: receipts.length,
+                    lazyFloatImageBytes: receipts.reduce((sum, item) => sum + item.floatImageBytes, 0),
+                },
+                null,
+                2,
+            ),
+        );
+    } else if (command === "region-import") {
+        await importLunarRegion(root, lunarRegion(region));
+    } else if (command === "region-refine") {
+        const result = await buildLunarRegion(root, lunarRegion(region), console.log, {
+            baseRevision,
+            outputRoot,
+            activate,
+        });
+        console.log(JSON.stringify({ directory: result.directory, revision: result.manifest.revision }, null, 2));
     } else if (command === "global") {
         await buildGlobalMoon(root, maxLOD, workers);
     } else if (command === "global-verify") {
@@ -102,7 +146,7 @@ async function main(): Promise<void> {
         for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => server.close());
     } else
         throw new Error(
-            "Usage: npm run lunar -- init|inspect|pilot|verify|serve|global-import|global|global-verify|global-serve|shackleton-import|shackleton-refine|sldem-import [--root DIRECTORY] [--port PORT] [--dem pgda-site04|trek] [--max-lod LEVEL] [--polar-max-lod LEVEL] [--workers COUNT]",
+            "Usage: npm run lunar -- init|inspect|pilot|verify|serve|global-import|global|global-verify|global-serve|shackleton-import|shackleton-refine|sldem-import|region-import|region-refine [--root DIRECTORY] [--port PORT] [--dem pgda-site04|trek] [--region ID] [--max-lod LEVEL] [--polar-max-lod LEVEL] [--workers COUNT] [--base-revision REVISION] [--output-root DIRECTORY] [--no-activate]",
         );
 }
 

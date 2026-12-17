@@ -69,8 +69,7 @@ export function shackletonCapAddresses(minLOD = 7, maxLOD = 11): ITileAddress[] 
                 vNear = nearestZero(v0, v1);
             for (let x = 0; x < count; x++) {
                 const uNear = nearestZero(plane(x, count), plane(x + 1, count));
-                if (Math.hypot(uNear, vNear) <= radius + 1e-12)
-                    result.push({ face: CubeFace.South, lod, x, y });
+                if (Math.hypot(uNear, vNear) <= radius + 1e-12) result.push({ face: CubeFace.South, lod, x, y });
             }
         }
     }
@@ -83,8 +82,9 @@ async function loadPolarRaster(root: string, key: string): Promise<IPolarRaster>
         throw new Error(`Expected one Float32 band in ${key}.`);
     const imageOrigin = metadata.origin,
         pixelSize = Math.abs(metadata.resolution[0] ?? 0);
+    const registration = metadata.geoKeys?.GTRasterTypeGeoKey;
     if (
-        ![1, 2].includes(metadata.geoKeys?.GTRasterTypeGeoKey ?? -1) ||
+        (registration !== 1 && registration !== 2) ||
         !(pixelSize > 0) ||
         Math.abs(Math.abs(metadata.resolution[1] ?? 0) - pixelSize) > 1e-8 ||
         !Number.isFinite(imageOrigin[0]) ||
@@ -149,7 +149,7 @@ function smoothstep(value: number): number {
 }
 
 /** Add a standards-compliant PNG iTXt chunk while leaving all pixel chunks byte-for-byte intact. */
-function withPngText(png: Buffer, keyword: string, text: string): Buffer {
+export function withPngText(png: Buffer, keyword: string, text: string): Buffer {
     if (!png.subarray(0, 8).equals(PNG_SIGNATURE)) throw new Error("PNG encoder returned an invalid signature.");
     const type = Buffer.from("iTXt", "ascii"),
         payload = Buffer.concat([
@@ -176,7 +176,8 @@ function withPngText(png: Buffer, keyword: string, text: string): Buffer {
     throw new Error("PNG encoder returned no image data chunk.");
 }
 
-async function loadGlobalFallback(root: string): Promise<ILolaPixels> {
+/** The global LOLA 128 ppd grid, native PDS pixels. */
+export async function loadGlobalFallback(root: string): Promise<ILolaPixels> {
     const label = await readFile(storagePath(root, "sources/moon/pds/LDEM_128.LBL"), "utf8");
     const { parsePdsLunarLabel } = await import("./global-sources");
     const grid = parsePdsLunarLabel(label, 128),
@@ -207,11 +208,15 @@ function tileHeights(
         for (let column = 0; column <= TILE_SIZE; column++) {
             cubeTileDirection(address, column / TILE_SIZE, row / TILE_SIZE, direction);
             const index = row * (TILE_SIZE + 1) + column,
-                base = sampleLolaMetres(fallback, (Math.atan2(direction.y, direction.x) * 180) / Math.PI, (Math.atan2(direction.z, Math.hypot(direction.x, direction.y)) * 180) / Math.PI),
+                base = sampleLolaMetres(
+                    fallback,
+                    (Math.atan2(direction.y, direction.x) * 180) / Math.PI,
+                    (Math.atan2(direction.z, Math.hypot(direction.x, direction.y)) * 180) / Math.PI,
+                ),
                 fallbackHeight = rebaseRadialHeight(base, SOURCE_RADIUS, reference, direction),
                 polarPosition = projection.forward(direction, map),
                 polarHeight = sampleRaster(raster, polarPosition.x, polarPosition.y),
-                latitude = (Math.atan2(-direction.z, Math.hypot(direction.x, direction.y)) / latitudeRadians);
+                latitude = Math.atan2(-direction.z, Math.hypot(direction.x, direction.y)) / latitudeRadians;
             if (!Number.isFinite(polarHeight)) {
                 data[index] = fallbackHeight;
                 continue;
@@ -249,14 +254,18 @@ export async function buildShackletonRefinement(
     log: (message: string) => void = console.log,
     maxLOD = 11,
 ): Promise<{ directory: string; manifest: IGlobalManifest }> {
-    if (!Number.isInteger(maxLOD) || maxLOD < 7 || maxLOD > 11) throw new RangeError("Shackleton max LOD must be 7..11.");
+    if (!Number.isInteger(maxLOD) || maxLOD < 7 || maxLOD > 11)
+        throw new RangeError("Shackleton max LOD must be 7..11.");
     return withImportLock(root, async () => {
         const pointer = JSON.parse(await readFile(storagePath(root, "catalog/latest-global.json"), "utf8")) as {
                 directory: string;
                 revision: string;
             },
-            base = JSON.parse(await readFile(storagePath(root, `${pointer.directory}/manifest.json`), "utf8")) as IGlobalManifest;
-        if (base.revision !== pointer.revision || base.status !== "verified") throw new Error("The base Moon pyramid is not verified.");
+            base = JSON.parse(
+                await readFile(storagePath(root, `${pointer.directory}/manifest.json`), "utf8"),
+            ) as IGlobalManifest;
+        if (base.revision !== pointer.revision || base.status !== "verified")
+            throw new Error("The base Moon pyramid is not verified.");
         if (base.refinements?.some((refinement) => refinement.id === "pgda81-south-polar-87s"))
             throw new Error("The latest Moon revision already includes the PGDA81 south polar refinement.");
         const sourceCatalog = JSON.parse(
@@ -280,7 +289,10 @@ export async function buildShackletonRefinement(
                     }),
                 ),
             ).slice(0, 20),
-            combinedRevision = sha256(Buffer.from(JSON.stringify({ base: base.revision, polar: revision }))).slice(0, 20),
+            combinedRevision = sha256(Buffer.from(JSON.stringify({ base: base.revision, polar: revision }))).slice(
+                0,
+                20,
+            ),
             prefix = `datasets/moon/global-${combinedRevision}`,
             polar = await loadPolarRaster(root, SHACKLETON_DEM_KEY),
             fallback = await loadGlobalFallback(root),
@@ -295,9 +307,9 @@ export async function buildShackletonRefinement(
                 falseNorthing: Number(geoKeys.ProjFalseNorthingGeoKey ?? 0),
             }),
             reference = new ReferenceSurface(...config.referenceRadii),
-            globalCatalog = JSON.parse(
-                await readFile(storagePath(root, "catalog/global-sources.json"), "utf8"),
-            ) as { receipts: Array<{ file: string; sha256: string }> },
+            globalCatalog = JSON.parse(await readFile(storagePath(root, "catalog/global-sources.json"), "utf8")) as {
+                receipts: Array<{ file: string; sha256: string }>;
+            },
             fallbackReceipt = globalCatalog.receipts.find((source) => source.file === "sources/moon/pds/LDEM_128.IMG"),
             generated: IGlobalFile[] = [];
         if (!fallbackReceipt) throw new Error("The 128 ppd global LOLA source has no verified receipt.");
@@ -350,7 +362,12 @@ export async function buildShackletonRefinement(
                     frame: "MOON_ME_DE421",
                     tileMatrixSet: "spacexr-cube-equiangular/v1",
                     tile: { face: address.face, level: address.lod, x: address.x, y: address.y },
-                    raster: { width: TILE_SIZE + 1, height: TILE_SIZE + 1, cellsPerSide: TILE_SIZE, registration: "shared-vertex-grid" },
+                    raster: {
+                        width: TILE_SIZE + 1,
+                        height: TILE_SIZE + 1,
+                        cellsPerSide: TILE_SIZE,
+                        registration: "shared-vertex-grid",
+                    },
                     heightReference: "radial-height-over-reference-surface",
                     referenceRadii: config.referenceRadii,
                     heightEncoding: {
@@ -398,7 +415,9 @@ export async function buildShackletonRefinement(
         }
 
         const expected = addresses.map((address) => `${address.face}/${address.lod}/${address.x}/${address.y}`).sort(),
-            actual = generated.map((file) => `${file.address.face}/${file.address.lod}/${file.address.x}/${file.address.y}`).sort();
+            actual = generated
+                .map((file) => `${file.address.face}/${file.address.lod}/${file.address.x}/${file.address.y}`)
+                .sort();
         if (expected.length !== actual.length || expected.some((address, index) => address !== actual[index]))
             throw new Error("Shackleton tile inventory differs from its planned cap coverage.");
         const borderPairsVerified = availableNeighborBorders(generated);
@@ -421,7 +440,10 @@ export async function buildShackletonRefinement(
                 await link(source, destination);
             } catch (error) {
                 if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
-                if ((error as NodeJS.ErrnoException).code !== "EXDEV" && (error as NodeJS.ErrnoException).code !== "EPERM")
+                if (
+                    (error as NodeJS.ErrnoException).code !== "EXDEV" &&
+                    (error as NodeJS.ErrnoException).code !== "EPERM"
+                )
                     throw error;
                 await copyFile(source, destination);
             }
@@ -449,7 +471,11 @@ export async function buildShackletonRefinement(
             maxLOD,
             tileCount: generated.length,
             bytes: bytesWritten,
-            sourceFiles: sourceCatalog.receipts.map(({ file, bytes, sha256: checksum }) => ({ file, bytes, sha256: checksum })),
+            sourceFiles: sourceCatalog.receipts.map(({ file, bytes, sha256: checksum }) => ({
+                file,
+                bytes,
+                sha256: checksum,
+            })),
             borderPairsVerified,
             files: generated,
         };
@@ -462,7 +488,9 @@ export async function buildShackletonRefinement(
             files: [...baseFiles, ...generated].sort((a, b) => a.path.localeCompare(b.path)),
             bytes: base.bytes + bytesWritten,
             sharedBordersVerified: base.sharedBordersVerified + borderPairsVerified,
-            refinements: [{ id: refinement.id, revision, minLOD: 7, maxLOD, tileCount: generated.length, bytes: bytesWritten }],
+            refinements: [
+                { id: refinement.id, revision, minLOD: 7, maxLOD, tileCount: generated.length, bytes: bytesWritten },
+            ],
         };
         await writeJson(storagePath(root, `${prefix}/manifest.json`), manifest);
         await writeJson(storagePath(root, "reports/shackleton-progress.json"), {
@@ -473,7 +501,10 @@ export async function buildShackletonRefinement(
             bytes: bytesWritten,
             borderPairsVerified,
         });
-        await writeJson(storagePath(root, "catalog/latest-global.json"), { directory: prefix, revision: combinedRevision });
+        await writeJson(storagePath(root, "catalog/latest-global.json"), {
+            directory: prefix,
+            revision: combinedRevision,
+        });
         log(
             `Shackleton complete: ${generated.length} tiles, ${(bytesWritten / 1e9).toFixed(3)} GB, ` +
                 `${borderPairsVerified} adjacent borders verified; revision ${combinedRevision}`,

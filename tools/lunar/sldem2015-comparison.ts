@@ -122,7 +122,7 @@ async function sampleSLDEM(
         [1, 1, fx * fy],
     ] as const) {
         if (weight === 0) continue;
-        const sampleX = ((left + dx) % (360 * ppd) + 360 * ppd) % (360 * ppd);
+        const sampleX = (((left + dx) % (360 * ppd)) + 360 * ppd) % (360 * ppd);
         const sampleY = Math.max(0, Math.min(120 * ppd - 1, top + dy));
         const sampleLongitude = (sampleX + 0.5) / ppd;
         const sampleLatitude = 60 - (sampleY + 0.5) / ppd;
@@ -136,7 +136,8 @@ async function sampleSLDEM(
         const column = sampleX - region.longitudeStart * ppd;
         const row = sampleY - (60 - region.north) * ppd;
         const offset = (row * region.width + column) * 4;
-        const sample = region.byteOrder === "BE" ? raster.values.readFloatBE(offset) : raster.values.readFloatLE(offset);
+        const sample =
+            region.byteOrder === "BE" ? raster.values.readFloatBE(offset) : raster.values.readFloatLE(offset);
         if (!Number.isFinite(sample) || sample === region.missingValue) continue;
         const value = sample * region.scalingFactor + region.offset;
         sum += value * weight;
@@ -178,23 +179,41 @@ async function generateComparisonTile(
     address: ITileAddress,
 ): Promise<{ bytes: Buffer; minHeight: number; maxHeight: number; sha256: string }> {
     assertValidTileAddress(address);
-    if (!Number.isInteger(address.lod) || address.lod < 0 || address.lod > 11) throw new RangeError("Comparison LOD must be 0..11.");
-    const source = JSON.parse(await readFile(storagePath(root, "catalog/sldem2015-sources.json"), "utf8")) as ISLDEMCatalog;
+    if (!Number.isInteger(address.lod) || address.lod < 0 || address.lod > 11)
+        throw new RangeError("Comparison LOD must be 0..11.");
+    const source = JSON.parse(
+        await readFile(storagePath(root, "catalog/sldem2015-sources.json"), "utf8"),
+    ) as ISLDEMCatalog;
     if (source.schema !== "lunar-sldem2015-source/1") throw new Error("SLDEM2015 source catalog is unavailable.");
-    const lolaCatalog = JSON.parse(await readFile(storagePath(root, "catalog/global-sources.json"), "utf8")) as ILolaSourceCatalog;
+    const lolaCatalog = JSON.parse(
+        await readFile(storagePath(root, "catalog/global-sources.json"), "utf8"),
+    ) as ILolaSourceCatalog;
     const lolaReceipt = lolaCatalog.receipts.find((item) => item.file === "sources/moon/pds/LDEM_128.IMG");
     if (!lolaReceipt) throw new Error("The native global LOLA comparison source is unavailable.");
-    const revision = sha256(Buffer.from(JSON.stringify({
-        algorithm: "sldem2015-comparison-v1",
-        variant,
-        lola: lolaReceipt.sha256,
-        sourceLabels: source.receipts.map(({ id, floatLabelSha256, auxiliarySha256 }) => [id, floatLabelSha256, auxiliarySha256]),
-    }))).slice(0, 20);
+    const revision = sha256(
+        Buffer.from(
+            JSON.stringify({
+                algorithm: "sldem2015-comparison-v1",
+                variant,
+                lola: lolaReceipt.sha256,
+                sourceLabels: source.receipts.map(({ id, floatLabelSha256, auxiliarySha256 }) => [
+                    id,
+                    floatLabelSha256,
+                    auxiliarySha256,
+                ]),
+            }),
+        ),
+    ).slice(0, 20);
     const key = `cache/comparison/${revision}/${variant}/${address.face}/${address.lod}/${address.x}/${address.y}.png`;
     const file = storagePath(root, key);
     try {
         const bytes = await readFile(file);
-        const receipt = JSON.parse(await readFile(`${file}.json`, "utf8")) as { bytes: number; sha256: string; minHeight: number; maxHeight: number };
+        const receipt = JSON.parse(await readFile(`${file}.json`, "utf8")) as {
+            bytes: number;
+            sha256: string;
+            minHeight: number;
+            maxHeight: number;
+        };
         if (bytes.byteLength === receipt.bytes && sha256(bytes) === receipt.sha256)
             return { bytes, minHeight: receipt.minHeight, maxHeight: receipt.maxHeight, sha256: receipt.sha256 };
     } catch (error) {
@@ -212,7 +231,12 @@ async function generateComparisonTile(
             cubeTileDirection(address, column / TILE_SIZE, row / TILE_SIZE, direction);
             const longitude = (Math.atan2(direction.y, direction.x) * 180) / Math.PI;
             const latitude = (Math.atan2(direction.z, Math.hypot(direction.x, direction.y)) * 180) / Math.PI;
-            const fallbackHeight = rebaseRadialHeight(sampleLolaMetres(fallback, longitude, latitude), SOURCE_RADIUS, reference, direction);
+            const fallbackHeight = rebaseRadialHeight(
+                sampleLolaMetres(fallback, longitude, latitude),
+                SOURCE_RADIUS,
+                reference,
+                direction,
+            );
             const index = row * (TILE_SIZE + 1) + column;
             if (variant === "lola" || (variant === "fused" && Math.abs(latitude) >= 60)) {
                 heights[index] = fallbackHeight;
@@ -220,21 +244,19 @@ async function generateComparisonTile(
             }
             if (Math.abs(latitude) > 60 && (variant === "sldem2015" || variant === "delta"))
                 throw new RangeError(`${variant} is available only between 60°S and 60°N.`);
-            const receipt = findSLDEMRegion(source.receipts, longitude, latitude);
+            // Validate coverage at the requested point before sampling its neighbors.
+            findSLDEMRegion(source.receipts, longitude, latitude);
             const sampledHeight = await sampleSLDEM(root, source.receipts, regions, longitude, latitude);
             if (!Number.isFinite(sampledHeight)) {
                 if (variant === "fused") {
                     heights[index] = fallbackHeight;
                     continue;
                 }
-                throw new Error(`SLDEM2015 has no valid height near ${longitude.toFixed(4)}°, ${latitude.toFixed(4)}°.`);
+                throw new Error(
+                    `SLDEM2015 has no valid height near ${longitude.toFixed(4)}°, ${latitude.toFixed(4)}°.`,
+                );
             }
-            const slDemHeight = rebaseRadialHeight(
-                sampledHeight,
-                SOURCE_RADIUS,
-                reference,
-                direction,
-            );
+            const slDemHeight = rebaseRadialHeight(sampledHeight, SOURCE_RADIUS, reference, direction);
             if (variant === "sldem2015") heights[index] = slDemHeight;
             else if (variant === "delta") heights[index] = slDemHeight - fallbackHeight;
             else {
@@ -282,7 +304,8 @@ async function generateComparisonTile(
                 }),
             ],
             comparison: variant === "delta" ? { formula: "SLDEM2015 - LOLA", unit: "m" } : undefined,
-            coverageBlend: variant === "fused" ? { fromLatitude: 59.5, toLatitude: 60, method: "smoothstep" } : undefined,
+            coverageBlend:
+                variant === "fused" ? { fromLatitude: 59.5, toLatitude: 60, method: "smoothstep" } : undefined,
         }),
     );
     await mkdir(dirname(file), { recursive: true });

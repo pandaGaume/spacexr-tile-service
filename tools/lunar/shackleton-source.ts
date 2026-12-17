@@ -49,7 +49,12 @@ export async function inspectShackletonRaster(root: string, key: string): Promis
 export async function importShackletonSources(root: string, log: (message: string) => void = console.log) {
     const sources = [
         { url: SHACKLETON_DEM_URL, key: SHACKLETON_DEM_KEY, maximum: 4 * 1024 ** 3, label: "PGDA81 LOLA 87S 5m DEM" },
-        { url: SHACKLETON_LDEC_URL, key: SHACKLETON_LDEC_KEY, maximum: 256 * 1024 ** 2, label: "PGDA81 LOLA return counts" },
+        {
+            url: SHACKLETON_LDEC_URL,
+            key: SHACKLETON_LDEC_KEY,
+            maximum: 256 * 1024 ** 2,
+            label: "PGDA81 LOLA return counts",
+        },
     ];
     const receipts = [];
     for (const source of sources) {

@@ -1,15 +1,20 @@
-import { createHash } from "node:crypto";
-import { readFile, readdir, stat, unlink, writeFile, mkdir } from "node:fs/promises";
-import { dirname, relative, resolve, sep } from "node:path";
+import { readFile, readdir, stat, unlink } from "node:fs/promises";
+import { relative, resolve, sep } from "node:path";
 import sharp from "sharp";
 import { fromFile } from "geotiff";
-import { createHeightGrid, encodeTerrariumGrid } from "@spacexr/terrain-core/dem";
+import { createHeightGrid, encodeTerrariumGrid, terrariumPixel } from "@spacexr/terrain-core/dem";
 import { cubeFaceCoordinates, cubeFaceDirection, type CubeFace } from "@spacexr/tiles/cube";
+import { atomicWrite, hashFile, sha256, writeJson } from "../lunar/storage";
 import { loadMolaRadius16, MOLA_MAX_LOD } from "./global-mola";
 
 const TILE_SIZE = 256;
 const DEFAULT_ROOT = "F:/MarsData";
 const MOLA_4_PPD = "sources/mola/meg004";
+const MOLA_INPUTS = [
+    { id: "mola-megr-4ppd", path: `${MOLA_4_PPD}/megr90n000cb.img` },
+    { id: "mola-megt-4ppd", path: `${MOLA_4_PPD}/megt90n000cb.img` },
+    { id: "mola-megr-16ppd", path: "sources/mola/meg016/megr90n000eb.img" },
+];
 /** Radius of the Mars sphere the regional products and MOLA are mapped on, in metres. */
 const MARS_SPHERE = 3396190;
 const ELLIPSOID_A = 3396190;
@@ -26,6 +31,28 @@ export interface IRegionalSource {
     file: string;
     url: string;
     credit: string;
+    /** Width of the inner blend toward the previous source, defaulting to its sample spacing. */
+    blendWidthMetres?: number;
+}
+
+/** Provenance of a tile whose encoded heights differ from the reference blend. */
+export interface ICalculatedTileProvenance {
+    kind: "calculated";
+    samples: {
+        hiriseOnly: number;
+        mixed: number;
+        fallbackOnly: number;
+        modified: number;
+    };
+}
+
+/** Configuration and exact source inputs for the calculated tiles of a regional source. */
+export interface IRefinementCalculation {
+    method: string;
+    blendWidthMetres: number;
+    referenceBlendWidthMetres: number;
+    /** Paths are relative to the Mars source root. */
+    sources: Array<{ id: string; path: string; sha256: string }>;
 }
 
 /** A region refined above the global MOLA base, as a cascade of sources from the coarsest to the finest. */
@@ -51,6 +78,7 @@ export const MARS_REGIONS: readonly IRegion[] = [
                 file: "sources/jezero/hirise/JEZ_hirise_soc_006_DTM_MOLAtopography_DeltaGeoid_1m_Eqc_latTs0_lon0_blend40.tif",
                 url: "https://planetarymaps.usgs.gov/mosaic/mars2020_trn/HiRISE/JEZ_hirise_soc_006_DTM_MOLAtopography_DeltaGeoid_1m_Eqc_latTs0_lon0_blend40.tif",
                 credit: "NASA/JPL/University of Arizona/USGS, Mars 2020 TRN HiRISE DTM",
+                blendWidthMetres: 80,
             },
         ],
     },
@@ -89,18 +117,14 @@ interface IBounds {
 }
 
 /**
- * A regional DEM in the cascade of sources: where it has data, it gives the heights; towards the limit of its data it
- * blends into the source below it over one sample of that source, which cannot hold anything narrower.
+ * A regional DEM that blends into the source below it as the distance to missing data decreases.
  */
 interface ISource {
     raster: IRaster;
-    /** Distance in pixels from each valid pixel to the nearest pixel without data or to the edge, at most `blendPixels`. */
+    /** Distance to missing data or the raster edge in pixels, capped at the wider of the two blends. */
     inside: Float32Array;
     blendPixels: number;
-}
-
-function sha256(data: Uint8Array): string {
-    return createHash("sha256").update(data).digest("hex");
+    referenceBlendPixels?: number;
 }
 
 function valid(raster: IRaster, value: number): boolean {
@@ -169,9 +193,18 @@ function insideDistance(raster: IRaster, limit: number): Float32Array {
     return distance;
 }
 
-function source(raster: IRaster, spacingBelow: number): ISource {
-    const blendPixels = spacingBelow / raster.pixelX;
-    return { raster, inside: insideDistance(raster, blendPixels), blendPixels };
+function source(raster: IRaster, blendWidthMetres: number, referenceBlendWidthMetres?: number): ISource {
+    if (!Number.isFinite(blendWidthMetres) || blendWidthMetres <= 0)
+        throw new RangeError("A regional blend width must be finite and positive.");
+    const blendPixels = blendWidthMetres / raster.pixelX;
+    const referenceBlendPixels =
+        referenceBlendWidthMetres === undefined ? undefined : referenceBlendWidthMetres / raster.pixelX;
+    return {
+        raster,
+        inside: insideDistance(raster, Math.max(blendPixels, referenceBlendPixels ?? 0)),
+        blendPixels,
+        referenceBlendPixels,
+    };
 }
 
 async function loadGeoTiff(file: string): Promise<IRaster> {
@@ -331,13 +364,13 @@ interface ICascade {
     base: (latitude: number, longitude: number) => number;
 }
 
-/** Weight of a source at a point: 1 inside its data, falling to 0 at its limit over one sample of the source below. */
-function weightAt(source: ISource, x: number, y: number): number {
+/** Distance to missing pixels at a point, sampled at the containing raster pixel. */
+function distanceAt(source: ISource, x: number, y: number): number {
     const { raster } = source;
     const px = Math.floor((x - raster.originX) / raster.pixelX);
     const py = Math.floor((raster.originY - y) / raster.pixelY);
     if (px < 0 || py < 0 || px >= raster.width || py >= raster.height) return 0;
-    return smoothstep(source.inside[py * raster.width + px]! / source.blendPixels);
+    return source.inside[py * raster.width + px]!;
 }
 
 /** Radius at a direction from the sources of a cascade, starting at `index`, and the weight of that source. */
@@ -346,7 +379,7 @@ function cascadeRadius(
     index: number,
     latitude: number,
     longitude: number,
-): { radius: number; weight: number } {
+): { radius: number; weight: number; referenceRadius?: number } {
     const below = (): number =>
         index + 1 < cascade.sources.length
             ? cascadeRadius(cascade, index + 1, latitude, longitude).radius
@@ -354,10 +387,37 @@ function cascadeRadius(
     const source = cascade.sources[index]!;
     const [x, y] = sourceXY(latitude, longitude, source.raster);
     const height = sampleRaster(source.raster, x, y);
-    const weight = Number.isFinite(height) ? weightAt(source, x, y) : 0;
+    const distance = Number.isFinite(height) ? distanceAt(source, x, y) : 0;
+    const weight = smoothstep(distance / source.blendPixels);
     if (weight === 0) return { radius: below(), weight };
     const own = cascade.areoid(latitude, longitude) + height;
-    return { radius: weight === 1 ? own : own * weight + below() * (1 - weight), weight };
+    const referenceWeight =
+        index === 0 && source.referenceBlendPixels !== undefined
+            ? smoothstep(distance / source.referenceBlendPixels)
+            : weight;
+    if (weight === 1 && referenceWeight === 1) return { radius: own, weight };
+    const fallback = below();
+    const radius = weight === 1 ? own : own * weight + fallback * (1 - weight);
+    if (weight === referenceWeight) return { radius, weight };
+    return {
+        radius,
+        weight,
+        referenceRadius: referenceWeight === 1 ? own : own * referenceWeight + fallback * (1 - referenceWeight),
+    };
+}
+
+interface IRegionalTile {
+    face: CubeFace;
+    lod: number;
+    x: number;
+    y: number;
+    minHeight: number;
+    maxHeight: number;
+    coverage: number;
+    path: string;
+    bytes: number;
+    sha256: string;
+    provenance?: ICalculatedTileProvenance;
 }
 
 /**
@@ -374,8 +434,8 @@ async function buildTiles(
     bounds: IBounds,
     minLOD: number,
     maxLOD: number,
-): Promise<object[]> {
-    const files: object[] = [];
+): Promise<IRegionalTile[]> {
+    const files: IRegionalTile[] = [];
     const invA = 1 / (ELLIPSOID_A * ELLIPSOID_A),
         invC = 1 / (ELLIPSOID_C * ELLIPSOID_C);
     const samples = (TILE_SIZE + 1) ** 2;
@@ -384,7 +444,9 @@ async function buildTiles(
             const heights = new Float32Array(samples);
             let min = Infinity,
                 max = -Infinity,
-                covered = 0;
+                covered = 0,
+                mixed = 0,
+                modified = 0;
             for (let row = 0; row <= TILE_SIZE; row++)
                 for (let col = 0; col <= TILE_SIZE; col++) {
                     const dir = cubeFaceDirection(
@@ -395,12 +457,18 @@ async function buildTiles(
                     const lat = (Math.atan2(dir.z, Math.hypot(dir.x, dir.y)) * 180) / Math.PI;
                     let lon = (Math.atan2(dir.y, dir.x) * 180) / Math.PI;
                     if (lon < 0) lon += 360;
-                    const { radius, weight } = cascadeRadius(cascade, 0, lat, lon);
+                    const { radius, weight, referenceRadius } = cascadeRadius(cascade, 0, lat, lon);
                     if (weight > 0) covered++;
+                    if (weight > 0 && weight < 1) mixed++;
                     const ellipsoidRadius =
                         1 / Math.sqrt((dir.x * dir.x + dir.y * dir.y) * invA + dir.z * dir.z * invC);
                     const height = radius - ellipsoidRadius;
                     heights[row * (TILE_SIZE + 1) + col] = height;
+                    if (referenceRadius !== undefined) {
+                        const [r, g, b] = terrariumPixel(Math.fround(height));
+                        const [rr, rg, rb] = terrariumPixel(Math.fround(referenceRadius - ellipsoidRadius));
+                        if (r !== rr || g !== rg || b !== rb) modified++;
+                    }
                     min = Math.min(min, height);
                     max = Math.max(max, height);
                 }
@@ -410,9 +478,7 @@ async function buildTiles(
                 .png({ compressionLevel: 4 })
                 .toBuffer();
             const path = `${directory}/elevation/${tile.face}/${lod}/${tile.x}/${tile.y}.png`;
-            const full = resolve(root, path);
-            await mkdir(dirname(full), { recursive: true });
-            await writeFile(full, bytes);
+            await atomicWrite(resolve(root, path), bytes);
             files.push({
                 ...tile,
                 minHeight: min,
@@ -421,14 +487,27 @@ async function buildTiles(
                 path,
                 bytes: bytes.length,
                 sha256: sha256(bytes),
+                ...(modified > 0
+                    ? {
+                          provenance: {
+                              kind: "calculated",
+                              samples: {
+                                  hiriseOnly: covered - mixed,
+                                  mixed,
+                                  fallbackOnly: samples - covered,
+                                  modified,
+                              },
+                          },
+                      }
+                    : {}),
             });
         }
     return files;
 }
 
 /** Removes the tiles of a source that a new build no longer writes. */
-async function removeStale(root: string, directory: string, tiles: readonly object[]): Promise<number> {
-    const kept = new Set(tiles.map((tile) => (tile as { path: string }).path));
+async function removeStale(root: string, directory: string, tiles: readonly IRegionalTile[]): Promise<number> {
+    const kept = new Set(tiles.map((tile) => tile.path));
     let removed = 0;
     const walk = async (folder: string): Promise<void> => {
         for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
@@ -469,13 +548,14 @@ async function readRegionalManifest(
 /**
  * Build the elevation refinement of a region as Terrarium-encoded cube tiles. Each source is a cascade: it gives the
  * heights where it has data, the coarser sources of the region below it, then the global MOLA MEGR 16 ppd base, each
- * blending into the next one over a sample of it. The levels of each source follow {@link regionLevels}. The manifest
- * records the exact tile inventory and the part of each tile its source covers.
+ * blending into the next one over its configured width or the next source's sample spacing. The levels of each source
+ * follow {@link regionLevels}. The manifest records the tile inventory, source coverage and calculated blend provenance.
  *
  * @param root - Mars data directory containing imported source rasters.
  * @param region - The region to build, one of {@link MARS_REGIONS}.
+ * @param outputRoot - Mars data directory to receive the generated regional tiles and manifest.
  */
-export async function buildRegionalRefinement(root: string, region: IRegion): Promise<void> {
+export async function buildRegionalRefinement(root: string, region: IRegion, outputRoot = root): Promise<void> {
     const base = await cascadeBase(root);
     const built: ISource[] = [];
     const entries: Array<Record<string, unknown>> = [];
@@ -484,10 +564,25 @@ export async function buildRegionalRefinement(root: string, region: IRegion): Pr
         const file = resolve(root, definition.file);
         const raster = await loadGeoTiff(file);
         const levels = regionLevels([...built.map((entry) => entry.raster.pixelY).reverse(), raster.pixelY])[index]!;
-        built.unshift(source(raster, previousSpacing));
+        const blendWidthMetres = definition.blendWidthMetres ?? previousSpacing;
+        const calculation: IRefinementCalculation | undefined =
+            blendWidthMetres === previousSpacing
+                ? undefined
+                : {
+                      method: "smoothstep-chamfer-distance",
+                      blendWidthMetres,
+                      referenceBlendWidthMetres: previousSpacing,
+                      sources: await Promise.all(
+                          [
+                              ...region.sources.slice(0, index + 1).map(({ id, file }) => ({ id, path: file })),
+                              ...MOLA_INPUTS,
+                          ].map(async (input) => ({ ...input, sha256: await hashFile(resolve(root, input.path)) })),
+                      ),
+                  };
+        built.unshift(source(raster, blendWidthMetres, calculation?.referenceBlendWidthMetres));
         const directory = `${regionDirectory(region.id)}/${definition.id}`;
         const tiles = await buildTiles(
-            root,
+            outputRoot,
             directory,
             { ...base, sources: built },
             region.id,
@@ -495,7 +590,7 @@ export async function buildRegionalRefinement(root: string, region: IRegion): Pr
             levels.minLOD,
             levels.maxLOD,
         );
-        const removed = await removeStale(root, directory, tiles);
+        const removed = await removeStale(outputRoot, directory, tiles);
         console.log(
             `${region.id} ${definition.id}: ${tiles.length} tiles, levels ${levels.minLOD}-${levels.maxLOD}, ${removed} stale removed.`,
         );
@@ -508,12 +603,13 @@ export async function buildRegionalRefinement(root: string, region: IRegion): Pr
             file,
             bytes: (await stat(file)).size,
             ...(index > 0 ? { parentSource: region.sources[index - 1]!.id } : {}),
+            ...(calculation ? { calculation } : {}),
             tiles,
         });
         previousSpacing = raster.pixelX;
     }
-    const manifestPath = resolve(root, regionDirectory(region.id), "manifest.json");
-    const previous = await readRegionalManifest(root, region.id);
+    const manifestPath = resolve(outputRoot, regionDirectory(region.id), "manifest.json");
+    const previous = await readRegionalManifest(outputRoot, region.id);
     const ids = new Set(region.sources.map((definition) => definition.id));
     const manifest = {
         schema: REGIONAL_SCHEMA,
@@ -546,8 +642,7 @@ export async function buildRegionalRefinement(root: string, region: IRegion): Pr
         },
         generatedAt: new Date().toISOString(),
     };
-    await mkdir(dirname(manifestPath), { recursive: true });
-    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+    await writeJson(manifestPath, manifest);
     console.log(`${region.name}: manifest written to ${manifestPath}`);
 }
 
@@ -613,7 +708,7 @@ export async function buildJezeroCtxCorrection(root = DEFAULT_ROOT): Promise<voi
         tiles,
     });
     manifest.generatedAt = new Date().toISOString();
-    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+    await writeJson(manifestPath, manifest);
     console.log(
         `Jezero corrected CTX: ${tiles.length} experimental DEM tiles, ${removed} stale removed, written to ${manifestPath}`,
     );

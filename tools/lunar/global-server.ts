@@ -84,7 +84,11 @@ export function createGlobalServer(root: string, basePath = ""): Server {
                         JSON.stringify({
                             revision: manifest.revision,
                             comparisonMaxLOD: 11,
-                            maxLOD: manifest.refinements?.reduce((lod, refinement) => Math.max(lod, refinement.maxLOD), manifest.maxLOD) ?? manifest.maxLOD,
+                            maxLOD:
+                                manifest.refinements?.reduce(
+                                    (lod, refinement) => Math.max(lod, refinement.maxLOD),
+                                    manifest.maxLOD,
+                                ) ?? manifest.maxLOD,
                             globalMaxLOD: manifest.maxLOD,
                             imageryMaxLOD: manifest.maxLOD,
                             refinements: manifest.refinements ?? [],
@@ -97,20 +101,29 @@ export function createGlobalServer(root: string, basePath = ""): Server {
                     );
                 else if (path === "/manifest.json")
                     bytes = await readFile(storagePath(root, `${directory}/manifest.json`));
-                else if (path === "/shackleton.json") bytes = await readFile(storagePath(root, `${directory}/shackleton.json`));
+                else if (path === "/shackleton.json")
+                    bytes = await readFile(storagePath(root, `${directory}/shackleton.json`));
                 else if (path === "/sources.json") bytes = Buffer.from(JSON.stringify(manifest.sources));
-                else if (path === "/sldem2015.json") bytes = await readFile(storagePath(root, "catalog/sldem2015-sources.json"));
+                else if (path === "/sldem2015.json")
+                    bytes = await readFile(storagePath(root, "catalog/sldem2015-sources.json"));
                 else if (/^\/comparison-info\/(lola|sldem2015|fused|delta)\/\d\/\d+\/\d+\/\d+\.json$/.test(path)) {
-                    const match = /^\/comparison-info\/(lola|sldem2015|fused|delta)\/(\d)\/(\d+)\/(\d+)\/(\d+)\.json$/.exec(path)!;
+                    const match =
+                        /^\/comparison-info\/(lola|sldem2015|fused|delta)\/(\d)\/(\d+)\/(\d+)\/(\d+)\.json$/.exec(
+                            path,
+                        )!;
                     const tile = await comparisonTile(root, match[1] as MoonHeightVariant, {
                         face: Number(match[2]),
                         lod: Number(match[3]),
                         x: Number(match[4]),
                         y: Number(match[5]),
                     });
-                    bytes = Buffer.from(JSON.stringify({ minHeight: tile.minHeight, maxHeight: tile.maxHeight, sha256: tile.sha256 }));
+                    bytes = Buffer.from(
+                        JSON.stringify({ minHeight: tile.minHeight, maxHeight: tile.maxHeight, sha256: tile.sha256 }),
+                    );
                 } else if (/^\/comparison\/(lola|sldem2015|fused|delta)\/\d\/\d+\/\d+\/\d+\.png$/.test(path)) {
-                    const match = /^\/comparison\/(lola|sldem2015|fused|delta)\/(\d)\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(path)!;
+                    const match = /^\/comparison\/(lola|sldem2015|fused|delta)\/(\d)\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(
+                        path,
+                    )!;
                     const tile = await comparisonTile(root, match[1] as MoonHeightVariant, {
                         face: Number(match[2]),
                         lod: Number(match[3]),
@@ -125,8 +138,7 @@ export function createGlobalServer(root: string, basePath = ""): Server {
                         return;
                     }
                     bytes = tile.bytes;
-                }
-                else if (path === "/height-ranges.json")
+                } else if (path === "/height-ranges.json")
                     bytes = Buffer.from(
                         JSON.stringify(
                             Object.fromEntries(

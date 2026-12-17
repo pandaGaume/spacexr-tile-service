@@ -4,23 +4,36 @@ import { buildJezeroCtxCorrection, buildRegionalRefinement, MARS_REGIONS } from 
 import { createJezeroServer } from "./jezero-server";
 import { buildMoricImagery, MORIC_WINDOWS } from "./imagery/moric-imagery";
 
-const USAGE = `Usage: npm run mars -- global-cube|imagery-moric|refine|jezero-refine-ctx-corrected|jezero-serve [--root DIRECTORY] [--region ${MARS_REGIONS.map((region) => region.id).join("|")}] [--port PORT] [--coverage global|jezero]`;
+const USAGE = `Usage: npm run mars -- global-cube|imagery-moric|refine|jezero-refine-ctx-corrected|jezero-serve [--root DIRECTORY] [--region ${MARS_REGIONS.map((region) => region.id).join("|")}] [--port PORT] [--coverage global|jezero] [--refinement-root DIRECTORY] [--output-root DIRECTORY] [--no-activate]`;
 
 const [command, ...args] = process.argv.slice(2);
 let root = process.env.MARS_DATA_ROOT ?? "F:/MarsData";
 let regionId: string | undefined;
 let port = 8794;
 let coverage: string | undefined;
-for (let index = 0; index < args.length; index += 2) {
-    if (args[index] === "--root" && args[index + 1]) root = args[index + 1]!;
-    else if (args[index] === "--region" && args[index + 1]) regionId = args[index + 1]!;
-    else if (args[index] === "--port" && args[index + 1]) port = Number(args[index + 1]);
-    else if (args[index] === "--coverage" && args[index + 1]) coverage = args[index + 1]!;
+let refinementRoot: string | undefined;
+let outputRoot: string | undefined;
+let activate = true;
+for (let index = 0; index < args.length; index++) {
+    const option = args[index];
+    if (option === "--no-activate" && command === "global-cube") {
+        activate = false;
+        continue;
+    }
+    const value = args[++index];
+    if (!value || value.startsWith("--")) throw new Error(USAGE);
+    if (option === "--root") root = value;
+    else if (option === "--region") regionId = value;
+    else if (option === "--port") port = Number(value);
+    else if (option === "--coverage") coverage = value;
+    else if (option === "--refinement-root" && (command === "refine" || command === "global-cube"))
+        refinementRoot = resolve(value);
+    else if (option === "--output-root" && command === "global-cube") outputRoot = resolve(value);
     else throw new Error(USAGE);
 }
 
 if (command === "global-cube") {
-    await buildGlobalMars(resolve(root));
+    await buildGlobalMars(resolve(root), { refinementRoot, outputRoot, activate });
 } else if (command === "imagery-moric") {
     if (coverage === "global") await buildMoricImagery(resolve(root), "global");
     else {
@@ -31,7 +44,7 @@ if (command === "global-cube") {
 } else if (command === "refine") {
     const regions = regionId ? MARS_REGIONS.filter((region) => region.id === regionId) : MARS_REGIONS;
     if (regions.length === 0) throw new Error(USAGE);
-    for (const region of regions) await buildRegionalRefinement(resolve(root), region);
+    for (const region of regions) await buildRegionalRefinement(resolve(root), region, refinementRoot);
 } else if (command === "jezero-refine-ctx-corrected") {
     await buildJezeroCtxCorrection(resolve(root));
 } else if (command === "jezero-serve") {

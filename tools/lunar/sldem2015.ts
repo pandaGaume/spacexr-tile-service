@@ -1,11 +1,5 @@
 import { readFile } from "node:fs/promises";
-import {
-    download,
-    initializeStorage,
-    storagePath,
-    withImportLock,
-    writeJson,
-} from "./storage";
+import { download, initializeStorage, storagePath, withImportLock, writeJson } from "./storage";
 
 const ROOT_URL = "https://imbrium.mit.edu/DATA/SLDEM2015/TILES/JP2";
 const FLOAT_IMAGE_URL = "https://imbrium.mit.edu/DATA/SLDEM2015/TILES/FLOAT_IMG";
@@ -100,7 +94,9 @@ function parseLabel(mapText: string, floatText: string, source: IRegion): ISLDEM
     const sampleType = token(floatText, "SAMPLE_TYPE");
     const projection = token(mapText, "MAP_PROJECTION_TYPE");
     const labelRadius = number(mapText, "A_AXIS_RADIUS");
-    const radiusUnit = new RegExp(`^\\s*A_AXIS_RADIUS\\s*=\\s*[+-]?[\\d.]+\\s*<([^>]+)>`, "m").exec(mapText)?.[1]?.trim();
+    const radiusUnit = new RegExp(`^\\s*A_AXIS_RADIUS\\s*=\\s*[+-]?[\\d.]+\\s*<([^>]+)>`, "m")
+        .exec(mapText)?.[1]
+        ?.trim();
     const sourceRadius = radiusUnit?.toUpperCase().startsWith("KM") ? labelRadius * 1000 : labelRadius;
     const north = number(mapText, "MAXIMUM_LATITUDE");
     const south = number(mapText, "MINIMUM_LATITUDE");
@@ -110,8 +106,7 @@ function parseLabel(mapText: string, floatText: string, source: IRegion): ISLDEM
     const sourceUnit = token(floatText, "UNIT").toUpperCase();
     const unitToMeters = sourceUnit === "KILOMETER" ? 1000 : sourceUnit === "METER" ? 1 : Number.NaN;
     const offsetIsReferenceRadius =
-        Math.abs(rawOffset - labelRadius) < 1e-6 ||
-        Math.abs(rawOffset * unitToMeters - SOURCE_RADIUS) < 1e-3;
+        Math.abs(rawOffset - labelRadius) < 1e-6 || Math.abs(rawOffset * unitToMeters - SOURCE_RADIUS) < 1e-3;
     const offset = Number.isFinite(rawOffset) && !offsetIsReferenceRadius ? rawOffset * unitToMeters : 0;
     const missingValue = number(floatText, "MISSING_CONSTANT");
     const coreNull = number(floatText, "CORE_NULL");
@@ -131,7 +126,11 @@ function parseLabel(mapText: string, floatText: string, source: IRegion): ISLDEM
         scalingFactor: (number(floatText, "SCALING_FACTOR") || 1) * unitToMeters,
         offset,
         byteOrder: /PC_REAL|LSB/i.test(sampleType) ? "LE" : "BE",
-        ...(Number.isFinite(missingValue) ? { missingValue } : Number.isFinite(coreNull) ? { missingValue: coreNull } : {}),
+        ...(Number.isFinite(missingValue)
+            ? { missingValue }
+            : Number.isFinite(coreNull)
+              ? { missingValue: coreNull }
+              : {}),
     };
     if (
         token(mapText, "PRODUCT_ID") !== source.id ||
@@ -171,8 +170,16 @@ export async function importSLDEM2015(
             const floatLabelKey = `sources/moon/sldem2015/${region.floatLabel}`;
             const auxiliaryKey = `sources/moon/sldem2015/${region.aux}`;
             const labelReceipt = await download(`${ROOT_URL}/${region.label}`, storagePath(root, labelKey), 64 * 1024);
-            const floatLabelReceipt = await download(`${FLOAT_IMAGE_URL}/${region.floatLabel}`, storagePath(root, floatLabelKey), 64 * 1024);
-            const auxiliaryReceipt = await download(`${AUX_URL}/${region.aux}`, storagePath(root, auxiliaryKey), 64 * 1024);
+            const floatLabelReceipt = await download(
+                `${FLOAT_IMAGE_URL}/${region.floatLabel}`,
+                storagePath(root, floatLabelKey),
+                64 * 1024,
+            );
+            const auxiliaryReceipt = await download(
+                `${AUX_URL}/${region.aux}`,
+                storagePath(root, auxiliaryKey),
+                64 * 1024,
+            );
             const [mapText, floatText] = await Promise.all([
                 readFile(storagePath(root, labelKey), "utf8"),
                 readFile(storagePath(root, floatLabelKey), "utf8"),
@@ -231,7 +238,9 @@ export async function loadSLDEMRegion(
             onProgress: (bytes) => {
                 if (Date.now() - lastProgress > 10000) {
                     lastProgress = Date.now();
-                    log(`SLDEM2015 ${receipt.id}: ${(bytes / 1e9).toFixed(2)} / ${(expectedBytes / 1e9).toFixed(2)} GB`);
+                    log(
+                        `SLDEM2015 ${receipt.id}: ${(bytes / 1e9).toFixed(2)} / ${(expectedBytes / 1e9).toFixed(2)} GB`,
+                    );
                 }
             },
         },
@@ -241,8 +250,13 @@ export async function loadSLDEMRegion(
 }
 
 /** Return source regions in deterministic north-to-south, west-to-east order. */
-export function findSLDEMRegion(receipts: readonly ISLDEMReceipt[], longitude: number, latitude: number): ISLDEMReceipt {
-    if (latitude < -60 || latitude > 60) throw new RangeError("SLDEM2015 coverage is limited to 60 degrees north and south.");
+export function findSLDEMRegion(
+    receipts: readonly ISLDEMReceipt[],
+    longitude: number,
+    latitude: number,
+): ISLDEMReceipt {
+    if (latitude < -60 || latitude > 60)
+        throw new RangeError("SLDEM2015 coverage is limited to 60 degrees north and south.");
     const lon = ((longitude % 360) + 360) % 360;
     const receipt = receipts.find(
         ({ region }) =>
