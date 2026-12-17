@@ -148,7 +148,7 @@ const publish = async (): Promise<void> => {
                             `folders, served unchanged under ${baseUrl}/${options.tilesets}/<id>/ (datasets under ` +
                             `${baseUrl}/${options.datasets}/<id>/); publish writes a publication into a registered ` +
                             "tileset folder and bake_layer bakes a vector or a GeoTIFF into tiles, both as a job, followed with " +
-                            "job_status and stopped with cancel_job; " +
+                            "job_status and stopped with cancel_job; resize_image writes a reduced copy of a photo of a project; " +
                             "server_info tells where everything lives.",
                     }),
                 })

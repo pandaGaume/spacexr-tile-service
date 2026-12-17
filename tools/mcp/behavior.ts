@@ -14,6 +14,7 @@ import { DEFAULT_PUBLISH_ENTRY, DEFAULT_PUBLISH_INTO, type IPublishRequest } fro
 import { BakeJobs } from "./bake-jobs";
 import type { IBakeRequest } from "./bake-request";
 import { PublishJobs } from "./publish-jobs";
+import { RESIZE_MAX_WIDTH, RESIZE_MIN_WIDTH, RESIZE_QUALITY, resizeImage, type IResizeRequest } from "./resize-image";
 import { checkId, DatasetError, inspectDataset, type DatasetRegistry, type IDatasetRequest } from "./registry";
 import {
     checkExternalTilesets,
@@ -83,6 +84,41 @@ const JOB_ID_ARGUMENT = {
 } as const;
 
 const RELATIVE_PATHS = (description: string) => ({ type: "array", items: { type: "string" }, description }) as const;
+
+const RESIZE_ARGUMENTS = {
+    type: "object",
+    properties: {
+        tileset: TILESET_ID_ARGUMENT,
+        project: {
+            type: "string",
+            description: 'Folder of the project in the registered folder; "" (default) for the folder itself.',
+        },
+        source: { type: "string", description: "The photo, relative to the project: JPEG, PNG, WebP or TIFF." },
+        target: { type: "string", description: "The .jpg to write, relative to the project; not the source." },
+        width: {
+            type: "integer",
+            minimum: RESIZE_MIN_WIDTH,
+            maximum: RESIZE_MAX_WIDTH,
+            description: "Width of the copy in pixels, smaller than that of the photo; its height follows.",
+        },
+        quality: {
+            type: "integer",
+            minimum: 1,
+            maximum: 100,
+            description: `Quality of the JPEG, ${RESIZE_QUALITY} by default.`,
+        },
+        overwrite: { type: "boolean", description: "Replace the file already at target; refused by default." },
+        witness: {
+            type: "object",
+            description: "A file the caller has just written in the project: proof that this is the folder it has open.",
+            properties: { path: { type: "string" }, sha256: { type: "string" } },
+            required: ["path", "sha256"],
+            additionalProperties: false,
+        },
+    },
+    required: ["tileset", "source", "target", "width"],
+    additionalProperties: false,
+} as const;
 
 const BAKE_ARGUMENTS = {
     type: "object",
@@ -416,6 +452,14 @@ export class TileServiceBehavior extends McpBehaviorBase {
                 inputSchema: BAKE_ARGUMENTS,
             },
             {
+                name: "resize_image",
+                description:
+                    "Write a reduced copy of a photo of a project, such as a 360 panorama, as a JPEG that keeps its " +
+                    "Exif and XMP (place, height, heading) and its colour profile. The photo itself is left as it is, " +
+                    "and a photo is never enlarged. Answers once the file is written, with both sizes.",
+                inputSchema: RESIZE_ARGUMENTS,
+            },
+            {
                 name: "job_status",
                 description:
                     "Where a bake or a publication stands. A bake: status, progress (phase, tiles done and in all), " +
@@ -604,6 +648,12 @@ export class TileServiceBehavior extends McpBehaviorBase {
                     if (!entry) throw new DatasetError(`no tileset "${id}": call list_tilesets for the ids`);
                     return json({ job: await this._bakes.start(entry, args as unknown as IBakeRequest) });
                 }
+                case "resize_image": {
+                    const id = checkId(args.tileset, "tileset");
+                    const entry = registry.getTileset(id);
+                    if (!entry) throw new DatasetError(`no tileset "${id}": call list_tilesets for the ids`);
+                    return json({ image: await resizeImage(entry, args as unknown as IResizeRequest) });
+                }
                 case "job_status":
                     return json({ job: this._jobsOf(args.jobId).status(args.jobId) });
                 case "cancel_job":
@@ -629,7 +679,7 @@ export class TileServiceBehavior extends McpBehaviorBase {
                 default:
                     return failure(
                         `unknown tool ${name}: call list_datasets, register_dataset, describe_dataset, unregister_dataset, ` +
-                            "list_tilesets, register_tileset, describe_tileset, unregister_tileset, publish, bake_layer, " +
+                            "list_tilesets, register_tileset, describe_tileset, unregister_tileset, publish, bake_layer, resize_image, " +
                             "job_status, cancel_job or server_info",
                     );
             }

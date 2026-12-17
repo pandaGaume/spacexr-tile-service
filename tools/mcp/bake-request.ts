@@ -167,7 +167,7 @@ export const isFolder = (path: string): Promise<boolean> =>
     );
 
 /** The real path of the nearest existing folder at or above `path`. */
-async function realAncestor(path: string): Promise<string> {
+export async function realAncestor(path: string): Promise<string> {
     for (let current = path; ; current = dirname(current)) {
         try {
             return await realpath(current);
@@ -175,6 +175,34 @@ async function realAncestor(path: string): Promise<string> {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT" || dirname(current) === current) throw error;
         }
     }
+}
+
+/** The real path of a file of the project, which must stay inside the registered folder (`real`, its real path). */
+async function fileInside(real: string, project: string, path: string, field: string): Promise<string> {
+    const file = await realpath(resolve(project, path)).catch(() => {
+        throw new DatasetError(`\`${field}\` "${path}" was not found in ${project}`);
+    });
+    if (!isInside(real, file)) throw new DatasetError(`\`${field}\` "${path}" leads out of the registered folder`);
+    return file;
+}
+
+/** Check the witness of a request, when it has one: the caller has the registered folder open, and not a copy of it. */
+export async function checkWitness(
+    entry: ITilesetEntry,
+    real: string,
+    project: string,
+    witness: unknown,
+): Promise<void> {
+    if (witness === undefined) return;
+    if (!isRecord(witness) || !isText(witness.sha256) || !SHA256_HEX.test(witness.sha256))
+        throw new DatasetError("`witness` must have `path` and `sha256`, 64 hexadecimal digits");
+    const file = await fileInside(real, project, checkRelativePath(witness.path, "witness.path", null), "witness.path");
+    if (
+        createHash("sha256")
+            .update(await readFile(file))
+            .digest("hex") !== witness.sha256
+    )
+        throw new DatasetError(`the folder registered as "${entry.id}" is not the one the caller has open`);
 }
 
 /**
@@ -198,29 +226,10 @@ export async function prepareBake(entry: ITilesetEntry, request: IBakeRequest): 
         throw new DatasetError("`attribution` must be the text the tiles are shown with, such as a copyright");
     if (!optional(request.extras, isRecord)) throw new DatasetError("`extras` must be an object");
 
-    /** The real path of a file of the project, which must stay inside the registered folder. */
-    const inside = async (path: string, field: string): Promise<string> => {
-        const file = await realpath(resolve(project, path)).catch(() => {
-            throw new DatasetError(`\`${field}\` "${path}" was not found in ${project}`);
-        });
-        if (!isInside(real, file)) throw new DatasetError(`\`${field}\` "${path}" leads out of the registered folder`);
-        return file;
-    };
-    await inside(layer.source.path, "source.path");
+    await fileInside(real, project, layer.source.path, "source.path");
     if (layer.source.kind === "vector")
-        for (const path of layer.source.companions ?? []) await inside(path, "source.companions");
-    if (request.witness !== undefined) {
-        const witness: unknown = request.witness;
-        if (!isRecord(witness) || !isText(witness.sha256) || !SHA256_HEX.test(witness.sha256))
-            throw new DatasetError("`witness` must have `path` and `sha256`, 64 hexadecimal digits");
-        const file = await inside(checkRelativePath(witness.path, "witness.path", null), "witness.path");
-        if (
-            createHash("sha256")
-                .update(await readFile(file))
-                .digest("hex") !== witness.sha256
-        )
-            throw new DatasetError(`the folder registered as "${entry.id}" is not the one the caller has open`);
-    }
+        for (const path of layer.source.companions ?? []) await fileInside(real, project, path, "source.companions");
+    await checkWitness(entry, real, project, request.witness);
     const layers = join(project, ...LAYERS_FOLDER.split("/"));
     const target = join(layers, request.id);
     if (!isInside(real, await realAncestor(target)))
