@@ -1,6 +1,6 @@
 {
     "name": "@spacexr/tile-service-mcp",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "description": "SpaceXR tile service as an MCP provider: serves project folders over HTTP, lists the imagery datasets, bakes the draped layers, reduces the 360 photos and writes the tile publications.",
     "license": "UNLICENSED",
     "type": "module",
