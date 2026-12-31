@@ -24,20 +24,38 @@ export const colorRaster = (info: Pick<IRasterInfo, "bands" | "bitsPerSample" | 
     info.bands >= 3 && info.bitsPerSample === 8 && info.sampleFormat === "uint";
 
 /**
+ * Slices of a file read at once, the others waiting. geotiff asks for every block of a window together, and in Node
+ * each slice being read holds the file open: a process of Windows opens 8,192 files at most, for all its workers.
+ */
+const SLICES_AT_ONCE = 64;
+
+/**
  * Reads only the slices of the file geotiff asks for, with `Blob.slice`: a GeoTIFF of several gigabytes is never
  * loaded whole. (geotiff's own `fromBlob` needs `FileReader`, which Node lacks.)
  */
-const blobSource = (file: Blob) => ({
-    fileSize: file.size,
-    fetchSlice: async (slice: { offset: number; length: number }) => ({
-        ...slice,
-        data: await file.slice(slice.offset, slice.offset + slice.length).arrayBuffer(),
-    }),
-    fetch(slices: { offset: number; length: number }[]) {
-        return Promise.all(slices.map(async (slice) => (await this.fetchSlice(slice)).data));
-    },
-    close: async () => {},
-});
+const blobSource = (file: Blob) => {
+    let reading = 0;
+    const waiting: (() => void)[] = [];
+    return {
+        fileSize: file.size,
+        async fetchSlice(slice: { offset: number; length: number }) {
+            if (reading < SLICES_AT_ONCE) reading++;
+            // The slice that ends hands its place over.
+            else await new Promise<void>((start) => waiting.push(start));
+            try {
+                return { ...slice, data: await file.slice(slice.offset, slice.offset + slice.length).arrayBuffer() };
+            } finally {
+                const next = waiting.shift();
+                if (next) next();
+                else reading--;
+            }
+        },
+        fetch(slices: { offset: number; length: number }[]) {
+            return Promise.all(slices.map(async (slice) => (await this.fetchSlice(slice)).data));
+        },
+        close: async () => {},
+    };
+};
 async function open(file: Blob): Promise<GeoTIFF> {
     try {
         return await GeoTIFF.fromSource(blobSource(file) as unknown as Parameters<typeof GeoTIFF.fromSource>[0]);
@@ -107,6 +125,68 @@ function tiePointShift(image: RasterImage): [number, number] {
     const [resolutionX, resolutionY] = image.getResolution();
     return [resolutionX / 2, resolutionY / 2];
 }
+/** The first image and its overviews, the coarsest first. */
+async function imagesOf(tiff: GeoTIFF, first: RasterImage): Promise<RasterImage[]> {
+    const images = [first];
+    for (let index = 1, count = await tiff.getImageCount(); index < count; index++) {
+        const image = await tiff.getImage(index);
+        const directory = image.fileDirectory as unknown as { getValue(name: string): number | undefined };
+        if (directory.getValue("SubfileType") === 2 || (directory.getValue("NewSubfileType") ?? 0) & 1)
+            images.push(image);
+    }
+    return images.sort((a, b) => a.getWidth() - b.getWidth());
+}
+/** Rows of pixels read together at most, when they follow each other: what a read holds in memory stays small. */
+const ROWS_AT_ONCE = 256;
+/**
+ * The nearest pixels of a window of an image, on a grid of `width` by `height`. Only the rows the grid takes are read,
+ * band after band: geotiff's own resampling first reads the whole window at full size, all of a file without overviews
+ * for a tile seen from afar. The pixels taken are the same ones.
+ */
+async function nearestPixels(
+    image: RasterImage,
+    window: readonly [number, number, number, number],
+    width: number,
+    height: number,
+    signal?: AbortSignal,
+): Promise<ArrayLike<number>[]> {
+    const [left, top, right, bottom] = window;
+    const across = right - left,
+        down = bottom - top,
+        blockHeight = image.getTileHeight();
+    const pick = (index: number, size: number, count: number): number =>
+        Math.min(Math.round((size / count) * index), size - 1);
+    const columns = Array.from({ length: width }, (_, x) => pick(x, across, width));
+    const rows = Array.from({ length: height }, (_, y) => pick(y, down, height));
+    const bands: number[][] = Array.from({ length: image.getSamplesPerPixel() }, () =>
+        new Array<number>(width * height).fill(0),
+    );
+    if (across <= 0 || down <= 0) return bands;
+    const blockOf = (row: number): number => Math.floor((top + row) / blockHeight);
+    for (let y = 0; y < height;) {
+        signal?.throwIfAborted();
+        const first = rows[y]!;
+        let end = y + 1;
+        // The rows of a block come with it, and those that follow without a gap are read in the same go.
+        while (
+            end < height &&
+            rows[end]! - first < ROWS_AT_ONCE &&
+            (rows[end]! - rows[end - 1]! <= 1 || blockOf(rows[end]!) === blockOf(rows[end - 1]!))
+        )
+            end++;
+        const read = (await image.readRasters({
+            window: [left, top + first, right, top + rows[end - 1]! + 1],
+            interleave: false,
+            signal,
+        })) as unknown as ArrayLike<number>[];
+        for (const [band, values] of bands.entries())
+            for (let line = y; line < end; line++)
+                for (let x = 0; x < width; x++)
+                    values[line * width + x] = read[band]![(rows[line]! - first) * across + columns[x]!]!;
+        y = end;
+    }
+    return bands;
+}
 export async function readRasterInfo(file: Blob): Promise<IRasterInfo> {
     const tiff = await open(file);
     const image = await tiff.getImage();
@@ -165,20 +245,25 @@ export async function openRaster(file: Blob): Promise<IOpenRaster> {
     const image = await tiff.getImage();
     placeByTiePoints(image);
     const [shiftX, shiftY] = tiePointShift(image);
+    const images = await imagesOf(tiff, image),
+        full = image.getBoundingBox();
     return {
         info,
         grid: async (bbox, width, height, signal) => {
-            const rasters = await tiff.readRasters({
-                bbox: [bbox[0] + shiftX, bbox[1] + shiftY, bbox[2] + shiftX, bbox[3] + shiftY],
-                width,
-                height,
-                interleave: false,
-                signal,
-            } as Parameters<GeoTIFF["readRasters"]>[0]);
-            const bands = Array.isArray(rasters)
-                ? (rasters as unknown as ArrayLike<number>[])
-                : [rasters as unknown as ArrayLike<number>];
-            return { bands, width: rasters.width, height: rasters.height, bbox };
+            const area = [bbox[0] + shiftX, bbox[1] + shiftY, bbox[2] + shiftX, bbox[3] + shiftY] as const;
+            // The coarsest image that is finer than what is asked, as geotiff chooses it.
+            const used =
+                images.find(
+                    (item) =>
+                        (area[2] - area[0]) / width > (full[2]! - full[0]!) / item.getWidth() ||
+                        (area[3] - area[1]) / height > (full[3]! - full[1]!) / item.getHeight(),
+                ) ?? images.at(-1)!;
+            const [originX, originY] = image.getOrigin(),
+                [stepX, stepY] = used.getResolution(image);
+            const x = [area[0], area[2]].map((value) => Math.round((value - originX!) / stepX!)),
+                y = [area[1], area[3]].map((value) => Math.round((value - originY!) / stepY!));
+            const window = [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)] as const;
+            return { bands: await nearestPixels(used, window, width, height, signal), width, height, bbox };
         },
     };
 }

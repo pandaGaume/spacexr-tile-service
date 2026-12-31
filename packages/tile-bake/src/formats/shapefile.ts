@@ -174,6 +174,17 @@ function contains(ring: GeoJsonCoordinate[], [px, py]: GeoJsonCoordinate): boole
     }
     return inside;
 }
+/** The rectangle around a ring: west, south, east, north. */
+function ringBox(ring: GeoJsonCoordinate[]): [number, number, number, number] {
+    let [west, south, east, north] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of ring) {
+        west = Math.min(west, x);
+        south = Math.min(south, y);
+        east = Math.max(east, x);
+        north = Math.max(north, y);
+    }
+    return [west, south, east, north];
+}
 /** Polygons from shapefile rings: each clockwise ring with the counterclockwise rings inside it. */
 function assemblePolygons(rings: GeoJsonCoordinate[][]): GeoJsonCoordinate[][][] {
     const areas = rings.map(signedArea);
@@ -181,14 +192,19 @@ function assemblePolygons(rings: GeoJsonCoordinate[][]): GeoJsonCoordinate[][][]
     // A file whose rings all turn counterclockwise does not follow the convention: each ring is then a polygon.
     if (!outerIndices.length) return rings.map((ring) => [ring]);
     const polygons = outerIndices.map((index) => [rings[index]!]);
+    // One record may hold tens of thousands of rings and millions of points: few outer rings are near a hole.
+    const boxes = outerIndices.map((index) => ringBox(rings[index]!));
     for (let index = 0; index < rings.length; index++) {
         if (areas[index]! <= 0) continue;
         const hole = rings[index]!;
+        const [x, y] = hole[0]!;
         let owner: GeoJsonCoordinate[][] | undefined;
         let ownerArea = Infinity;
         outerIndices.forEach((outer, position) => {
             const area = Math.abs(areas[outer]!);
-            if (area < ownerArea && contains(rings[outer]!, hole[0]!)) {
+            const [west, south, east, north] = boxes[position]!;
+            const near = x >= west && x <= east && y >= south && y <= north;
+            if (near && area < ownerArea && contains(rings[outer]!, hole[0]!)) {
                 owner = polygons[position];
                 ownerArea = area;
             }

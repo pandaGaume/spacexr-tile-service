@@ -114,6 +114,18 @@ The constants are documented in `tools/mcp/publish.ts` and `tools/mcp/publish-jo
 
 The constants are documented in `tools/mcp/bake.ts` and `tools/mcp/bake-request.ts`.
 
+### Reduced photos
+
+`resize_image` writes a reduced copy of a photo of a project, such as a 360 panorama of tens of megabytes, with sharp.
+
+| Tool           | Arguments                                                                                                         | Result                                                                                |
+| -------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `resize_image` | `tileset`, `source`, `target`, `width`, optional `project` (default `""`), `quality` (85), `overwrite`, `witness` | Once the file is written: path, width, height and bytes of the copy and of its source |
+
+- **The photo is kept.** `target` is another file, a `.jpg`; naming the source, or a file already there without `overwrite`, is refused. A photo is never enlarged.
+- **Metadata.** The copy keeps the Exif, the XMP and the colour profile: the place, the height above the take-off point and the heading a panorama is set by. The `GPano` sizes, counted in pixels, are reduced with it.
+- **Size.** A drone panorama of 12,000 by 6,000 pixels and 35 MB gives 4.4 MB at 8,192 pixels and quality 85, in about half a second.
+
 ## Jezero CTX diagnostic
 
 [Rapport de diagnostic et de correction expérimentale](mars/jezero/Rapport_Jezero_CTX_diagnostic_correction.docx) : analyse de la discontinuité CTX, méthode de correction et limites de validation. La correction reste expérimentale et doit être comparée à la source avant intégration.
