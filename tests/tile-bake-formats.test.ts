@@ -324,6 +324,16 @@ test("shapefile points, multipoints and lines, plain, Z and M, keep their order 
     );
 });
 
+test("shapefile polygon rings: among many rings, each hole joins its own", () => {
+    const at = Array.from({ length: 400 }, (_, i): [number, number] => [(i % 20) * 10, Math.floor(i / 20) * 10]);
+    const outer = at.map(([x, y]) => clockwise(x, y, 8));
+    const holes = at.map(([x, y]) => counterclockwise(x + 2, y + 2, 3));
+    assert.deepEqual(one([{ type: 5, parts: [...[...holes].reverse(), ...outer] }], 5), {
+        type: "MultiPolygon",
+        coordinates: outer.map((ring, i) => [ring, holes[i]!]),
+    });
+});
+
 test("shapefile polygon rings: holes join the smallest outer ring around them, several outer rings make a MultiPolygon", () => {
     const outer = clockwise(0, 0, 10),
         hole = counterclockwise(2, 2, 3);
